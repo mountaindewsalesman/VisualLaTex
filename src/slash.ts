@@ -10,7 +10,7 @@ export interface SlashItem {
   run: (editor: Editor, range: Range) => void
 }
 
-export function slashItems(pickImage: () => void): SlashItem[] {
+export function slashItems(pickImage: () => void, includeFile: () => void): SlashItem[] {
   return [
     { title: 'Text', hint: 'Plain paragraph', keywords: 'paragraph normal body', icon: '¶', run: (e, r) => e.chain().focus().deleteRange(r).setParagraph().run() },
     { title: 'Title', hint: 'Document title', keywords: 'title maketitle', icon: 'T', run: (e, r) => e.chain().focus().deleteRange(r).setNode('title').run() },
@@ -27,12 +27,13 @@ export function slashItems(pickImage: () => void): SlashItem[] {
     { title: 'Quote', hint: 'quote  ·  > ', keywords: 'quote blockquote', icon: '❝', run: (e, r) => e.chain().focus().deleteRange(r).toggleBlockquote().run() },
     { title: 'Code', hint: 'verbatim  ·  ```', keywords: 'code verbatim listing', icon: '</>', run: (e, r) => e.chain().focus().deleteRange(r).toggleCodeBlock().run() },
     { title: 'Divider', hint: 'horizontal rule  ·  ---', keywords: 'rule divider line hr', icon: '—', run: (e, r) => e.chain().focus().deleteRange(r).setHorizontalRule().run() },
+    { title: 'Include sub-file', hint: '\\input{…}  ·  multi-file projects', keywords: 'input include subfile chapter file', icon: '⎘', run: (e, r) => { e.chain().focus().deleteRange(r).run(); includeFile() } },
     { title: 'Page break', hint: '\\newpage  ·  Ctrl+Enter', keywords: 'page break newpage', icon: '⤓', run: (e, r) => e.chain().focus().deleteRange(r).insertPageBreak().run() },
   ]
 }
 
-export function SlashCommands(pickImage: () => void) {
-  const all = slashItems(pickImage)
+export function SlashCommands(pickImage: () => void, includeFile: () => void) {
+  const all = slashItems(pickImage, includeFile)
   return Extension.create({
     name: 'slashCommands',
     addProseMirrorPlugins() {

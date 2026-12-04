@@ -8,8 +8,11 @@ A web-based, real-time **visual LaTeX editor**. There is no split screen between
 - **Word-processor formatting.** Paragraph styles (Title, Section, Subsection, …), LaTeX text sizes (`\tiny` … `\Huge`), bold, italic, underline, strikethrough, typewriter, colour, links, alignment, lists, quotes, code blocks, tables, and horizontal rules. Markdown shortcuts work (`# `, `- `, `1. `, `**bold**`, `---`), and `/` opens a block menu.
 - **Images.** Drag and drop or paste images. Drag to move them, drag a corner to scale them (stored as a fraction of `\linewidth`), align them left, centre or right, and add a caption to make a numbered figure.
 - **Real pages.** The document is laid out on Letter or A4 sheets with 1in margins in Computer Modern type, with section, equation and figure numbering, so it looks like the compiled PDF. Content flows across pages automatically, and `Ctrl/Cmd+Enter` starts a new page (`\newpage`).
-- **LaTeX in and out.** Download `.tex`, a `.zip` with `main.tex` plus `images/`, or a native `.vlx` file, print or save as PDF, or open the document in Overleaf. You can open `.tex`, `.zip` and `.vlx` files (or drop them on the page). The **LaTeX source** view shows the generated code and lets you edit it and apply the changes.
-- **Local documents.** Every document autosaves to the browser's IndexedDB. Use the document list (top-left menu) to switch, create or delete documents. Nothing leaves your machine unless you download or export it.
+- **Copy and paste math anywhere.** Select inside an equation and copy; paste into another equation, or into text, where it arrives as `$…$`. Text selections that contain equations copy as LaTeX, and pasted text with `$…$`, `\[…\]` or `equation`/`align` environments becomes live equations.
+- **Projects with several files.** Each project is a folder like an Overleaf project: `main.tex`, sub-files pulled in with `\input{…}` (shown as a block you can open), images, `.bib` and other files, in folders. The file panel (left) creates, uploads, renames, duplicates, moves (drag) and deletes files; drag an image from it onto the page to insert it. Plain-text files open in a text editor.
+- **Library with folders and search.** The library (top-left menu, `Ctrl/Cmd+O`) holds every project in nested folders. Search covers names and contents. Projects can be renamed, duplicated, moved between folders (menu or drag) and deleted, and you can download a project, a folder or the whole library as one `.zip`.
+- **LaTeX in and out.** Download a project as a standard LaTeX `.zip` (Overleaf-compatible), the current file as `.tex`, or a `.vlx` backup; print or save as PDF; or open the project in Overleaf. Import `.tex` files, `.vlx` backups, library zips, or any LaTeX project `.zip` (e.g. an Overleaf download). Its main file, sub-files, images, preamble and `\newcommand` macros are picked up. The **LaTeX source** view shows and edits the code behind the current file.
+- **Local storage.** Everything autosaves to the browser's IndexedDB. Nothing leaves your machine unless you download or export it.
 
 ## Use it
 
@@ -29,14 +32,19 @@ npm run build    # static site in dist/ (relative paths, host anywhere)
 
 | File | Purpose |
 | --- | --- |
-| `src/main.ts` | Editor setup, toolbar, documents, import/export UI |
+| `src/main.ts` | Editor setup, toolbar, views, saving, import/export UI |
+| `src/project.ts` | Project model (files, assets, folders), zip ↔ project conversion |
+| `src/library.ts` | Library drawer: folders, search, import, download-all |
+| `src/files.ts` | Per-project file panel |
+| `src/include.ts` | `\input{…}` block |
+| `src/menu.ts` | Context menus and inline rename |
 | `src/math.ts` | Inline and display math nodes (MathLive), plus the `$` and arrow-key glue |
 | `src/pages.ts` | Page breaks and the pagination engine that places blocks on sheets |
 | `src/figure.ts` | Image node: drop/paste, move, resize, align, caption |
 | `src/slash.ts` | `/` block menu |
 | `src/latex-export.ts` | Document → LaTeX |
 | `src/latex-import.ts` | LaTeX → document (best-effort parser for common LaTeX) |
-| `src/storage.ts` | IndexedDB document store |
+| `src/storage.ts` | IndexedDB store for projects, assets and folders |
 
 Built with [Tiptap](https://tiptap.dev)/ProseMirror and MathLive. The KaTeX fonts in `public/fonts` (SIL OFL) give the page its Computer Modern look.
 

@@ -8,11 +8,16 @@
   </head>
   <body>
     <header class="topbar">
-      <button class="icon-btn" id="docs-btn" title="Your documents">
+      <button class="icon-btn" id="docs-btn" title="Library: all projects (Ctrl+O)">
         <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18" /></svg>
       </button>
+      <button class="icon-btn" id="files-btn" title="Project files">
+        <svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM9 4v16" /></svg>
+      </button>
       <div class="brand"><span class="brand-mark">∫</span> Visual <span class="latex-logo">L<span class="a">a</span>T<span class="e">e</span>X</span></div>
-      <input id="doc-name" spellcheck="false" placeholder="Untitled document" />
+      <span id="doc-path" class="muted"></span>
+      <input id="doc-name" spellcheck="false" placeholder="Untitled project" title="Project name" />
+      <span id="file-chip" title="File being edited"></span>
       <span id="save-status" class="muted"></span>
       <div class="spacer"></div>
       <button class="text-btn" id="source-btn" title="View or edit the LaTeX source (Ctrl+Shift+L)">
@@ -22,9 +27,9 @@
       <div class="menu-wrap">
         <button class="text-btn primary" id="export-btn">Download ▾</button>
         <div class="menu" id="export-menu">
-          <button data-action="download-tex">LaTeX file (.tex)</button>
-          <button data-action="download-zip">LaTeX + images (.zip)</button>
-          <button data-action="download-vlx">Visual LaTeX document (.vlx)</button>
+          <button data-action="download-zip">Project as .zip (LaTeX + images)</button>
+          <button data-action="download-tex">This file (.tex)</button>
+          <button data-action="download-vlx">Project backup (.vlx)</button>
           <hr />
           <button data-action="print">Print / save as PDF</button>
           <button data-action="overleaf">Open in Overleaf ↗</button>
@@ -101,30 +106,65 @@
 
     <aside class="drawer" id="drawer">
       <div class="drawer-head">
-        <strong>Documents</strong>
+        <strong>Library</strong>
         <span class="muted small">stored in this browser</span>
       </div>
-      <div class="drawer-actions">
-        <button class="text-btn primary" id="new-doc">+ New document</button>
-        <button class="text-btn" id="open-file">Open file…</button>
+      <div class="lib-search-wrap">
+        <input id="lib-search" type="search" placeholder="Search names and contents…" spellcheck="false" />
       </div>
-      <ul id="doc-list"></ul>
-      <p class="muted small drawer-foot">Opens <code>.tex</code>, <code>.zip</code> (LaTeX + images) and <code>.vlx</code> files. You can also drop them on the page.</p>
+      <div class="drawer-actions">
+        <button class="text-btn primary" id="lib-new-project" title="New project in the selected folder">+ Project</button>
+        <button class="text-btn" id="lib-new-folder" title="New folder in the selected folder">+ Folder</button>
+        <button class="text-btn" id="lib-open" title="Open .tex, .zip or .vlx">Open…</button>
+        <button class="icon-btn" id="lib-download-all" title="Download everything as one .zip">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16" /></svg>
+        </button>
+      </div>
+      <button class="lib-top" id="lib-top" title="Select the top level">All projects</button>
+      <div id="lib-tree" class="tree"></div>
+      <p class="muted small drawer-foot">Drop <code>.tex</code>, <code>.zip</code> or <code>.vlx</code> files here to import. Projects download as standard LaTeX zips (Overleaf-compatible); a library zip restores everything.</p>
+      <input type="file" id="lib-file" accept=".tex,.zip,.vlx,.json" multiple hidden />
     </aside>
     <div class="scrim" id="scrim"></div>
 
-    <main id="scroller">
-      <div id="pages">
-        <div id="sheets"></div>
-        <div id="editor"></div>
-      </div>
-    </main>
+    <div class="workspace">
+      <aside id="files-panel">
+        <div class="panel-head">
+          <strong>Files</strong>
+          <span class="spacer"></span>
+          <button class="icon-btn" data-act="new-tex" title="New .tex file"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6" /></svg></button>
+          <button class="icon-btn" data-act="new-folder" title="New folder"><svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3zM12 11v5M9.5 13.5h5" /></svg></button>
+          <button class="icon-btn" data-act="upload" title="Upload files (images, .tex, .bib, .zip…)"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16" /></svg></button>
+        </div>
+        <div class="file-tree tree"></div>
+        <p class="panel-foot muted small">Drag images onto the page to insert them. Drop files or a .zip here to add them.</p>
+        <input type="file" multiple hidden />
+      </aside>
+      <main id="scroller">
+        <div id="pages">
+          <div id="sheets"></div>
+          <div id="editor"></div>
+        </div>
+      </main>
+      <section id="text-view" hidden>
+        <div class="view-head"><code id="text-path"></code><span class="muted small">plain text file</span></div>
+        <textarea id="text-editor" spellcheck="false"></textarea>
+      </section>
+      <section id="asset-view" hidden>
+        <div class="view-head"><code id="asset-path"></code><span class="muted small" id="asset-info"></span><span class="spacer"></span>
+          <button class="text-btn" id="asset-insert">Insert into document</button>
+          <button class="text-btn" id="asset-download">Download</button>
+        </div>
+        <div class="asset-stage"><img id="asset-img" alt="" /><p id="asset-none" class="muted">No preview for this file type. It is kept in the project and included in downloads.</p></div>
+      </section>
+    </div>
 
     <div class="modal" id="source-modal" hidden>
       <div class="modal-card wide">
         <div class="modal-head">
           <strong>LaTeX source</strong>
-          <span class="muted small">Edit and apply to rebuild the document from LaTeX.</span>
+          <code id="source-title"></code>
+          <span class="muted small">Edit and apply to rebuild this file from LaTeX.</span>
           <div class="spacer"></div>
           <button class="text-btn" id="source-copy">Copy</button>
           <button class="text-btn" id="source-apply">Apply changes</button>
@@ -162,12 +202,17 @@
             <li>Drag &amp; drop or paste images. Drag the image to move it, drag a corner to scale it, add a caption to make it a numbered figure.</li>
             <li>Pages flow automatically like the compiled PDF. Everything is saved in this browser; use <em>Download</em> for <code>.tex</code> / <code>.zip</code>.</li>
           </ul>
+          <h4>Projects &amp; files</h4>
+          <ul>
+            <li>The library (<kbd>Ctrl</kbd>+<kbd>O</kbd>) holds projects in folders; search looks through names and contents. Right-click for rename, duplicate, move and download.</li>
+            <li>Each project can hold several <code>.tex</code> files, images, <code>.bib</code> and other files (file panel on the left). <code>\input</code> blocks open their sub-file.</li>
+            <li>Import a LaTeX project as a <code>.zip</code> (e.g. an Overleaf download); its preamble and macros are kept.</li>
+          </ul>
         </div>
       </div>
     </div>
 
     <input type="file" id="image-input" accept="image/*" multiple hidden />
-    <input type="file" id="file-input" accept=".tex,.zip,.vlx,.json" hidden />
     <div class="toast" id="toast"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

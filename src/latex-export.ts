@@ -231,7 +231,9 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
     case 'pageBreak':
       return '\\newpage'
     case 'figure': {
-      const file = uniqueImageName(ctx, n.attrs?.src ?? '', n.attrs?.name ?? 'image')
+      let file = (n.attrs?.file as string | undefined) || ''
+      if (!file && n.attrs?.src) file = uniqueImageName(ctx, n.attrs.src, n.attrs?.name ?? 'image')
+      if (!file) file = 'missing-image'
       const width = Number(n.attrs?.width ?? 0.6).toFixed(2)
       const align = n.attrs?.align ?? 'center'
       const placement = align === 'left' ? '\\raggedright' : align === 'right' ? '\\raggedleft' : '\\centering'
@@ -241,6 +243,10 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
         return `\\begin{figure}[H]\n  ${placement}\n  ${graphic}\n  \\caption{${escapeText(caption)}}\n\\end{figure}`
       }
       return `{${placement}\n${graphic}\\par}`
+    }
+    case 'include': {
+      const file = String(n.attrs?.file ?? '').replace(/\.tex$/, '')
+      return `\\input{${file}}`
     }
     case 'table': {
       const rows = n.content ?? []
@@ -288,15 +294,32 @@ export interface LatexExport {
   images: { name: string; src: string }[]
 }
 
-export function toLatex(doc: JSONContent, settings: DocSettings, title = ''): LatexExport {
+/** Body of a document (what goes between \\begin{document} and \\end{document}). */
+export function toLatexBody(doc: JSONContent, settings: DocSettings): LatexExport {
   const ctx: Ctx = { images: [] }
   // trim trailing empty paragraphs (the editor always keeps one)
   const content = [...(doc.content ?? [])]
   while (content.length && content[content.length - 1].type === 'paragraph' && !content[content.length - 1].content?.length) content.pop()
-  const body = blocks(content, ctx, settings)
+  return { tex: blocks(content, ctx, settings), images: ctx.images }
+}
+
+export const VLX_MARK = 'created with Visual LaTeX'
+
+const REQUIRED_PACKAGES: [string, string][] = [
+  ['amsmath', '\\usepackage{amsmath}'],
+  ['amssymb', '\\usepackage{amssymb}'],
+  ['graphicx', '\\usepackage{graphicx}'],
+  ['float', '\\usepackage{float}'],
+  ['ulem', '\\usepackage[normalem]{ulem}'],
+  ['xcolor', '\\usepackage{xcolor}'],
+  ['hyperref', '\\usepackage{hyperref}'],
+]
+
+export function makePreamble(settings: DocSettings, title = '', custom?: string): string {
+  if (custom && custom.trim()) return mergePreamble(custom, settings)
   const opts = [`${settings.fontSize}pt`, settings.paper === 'a4' ? 'a4paper' : 'letterpaper']
-  const preamble = [
-    `% ${title || 'Untitled'} — created with Visual LaTeX`,
+  return [
+    `% ${title || 'Untitled'} — ${VLX_MARK}`,
     `\\documentclass[${opts.join(',')}]{${settings.docClass}}`,
     '\\usepackage[utf8]{inputenc}',
     '\\usepackage[T1]{fontenc}',
@@ -310,9 +333,31 @@ export function toLatex(doc: JSONContent, settings: DocSettings, title = ''): La
     '\\usepackage{parskip}',
     '\\usepackage{hyperref}',
     ...(settings.numberSections ? [] : ['\\setcounter{secnumdepth}{0}']),
-  ]
-  const tex = `${preamble.join('\n')}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`
-  return { tex, images: ctx.images }
+  ].join('\n')
+}
+
+/** Keeps an imported preamble, updating paper/size options and adding packages the editor needs. */
+export function mergePreamble(custom: string, settings: DocSettings): string {
+  let out = custom.replace(/\s+$/, '')
+  out = out.replace(/\\documentclass(?:\[([^\]]*)\])?\{([^}]*)\}/, (_m, opts: string | undefined, cls: string) => {
+    const keep = (opts ?? '')
+      .split(',')
+      .map((o) => o.trim())
+      .filter((o) => o && !/^\d+pt$/.test(o) && !/paper$/.test(o))
+    return `\\documentclass[${[`${settings.fontSize}pt`, settings.paper === 'a4' ? 'a4paper' : 'letterpaper', ...keep].join(',')}]{${cls}}`
+  })
+  const loaded = new Set<string>()
+  for (const m of out.matchAll(/\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{([^}]*)\}/g)) m[1].split(',').forEach((x) => loaded.add(x.trim()))
+  const missing = REQUIRED_PACKAGES.filter(([name]) => !loaded.has(name)).map(([, line]) => line)
+  if (!settings.numberSections && !/secnumdepth/.test(out)) missing.push('\\setcounter{secnumdepth}{0}')
+  if (missing.length) out += `\n% added by Visual LaTeX\n${missing.join('\n')}`
+  return out
+}
+
+export function toLatex(doc: JSONContent, settings: DocSettings, title = '', customPreamble?: string): LatexExport {
+  const { tex: body, images } = toLatexBody(doc, settings)
+  const tex = `${makePreamble(settings, title, customPreamble)}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`
+  return { tex, images }
 }
 
 export function dataUrlToBytes(src: string): Uint8Array {

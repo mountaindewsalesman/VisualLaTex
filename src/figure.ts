@@ -3,12 +3,6 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
 
-declare module '@tiptap/core' {
-  interface Commands<ReturnType> {
-    figure: { insertFigure: (attrs: { src: string; name?: string }, pos?: number) => ReturnType }
-  }
-}
-
 export function readFileAsDataURL(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader()
@@ -18,21 +12,59 @@ export function readFileAsDataURL(file: File): Promise<string> {
   })
 }
 
+/** Hooks the app provides so figures can live as files in the project. */
+export const assetHooks = {
+  /** stores an image in the project and returns its path */
+  addImage: async (_file: File): Promise<string | null> => null,
+  /** data URL of a project file, if it can be shown */
+  resolve: (_path: string): string | null => null,
+}
+
+/** Figures re-read their image when project files change. */
+export const assetEvents = new EventTarget()
+
+const missingCache = new Map<string, string>()
+function missingImage(name: string): string {
+  if (!missingCache.has(name)) {
+    const label = (name || 'image').replace(/[<&>"]/g, '')
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270"><rect width="100%" height="100%" fill="#eef0f4" stroke="#b8bfcc" stroke-dasharray="6 4"/><text x="50%" y="47%" font-family="sans-serif" font-size="16" fill="#68718a" text-anchor="middle">${label}</text><text x="50%" y="57%" font-family="sans-serif" font-size="13" fill="#8b93a7" text-anchor="middle">not in project (or not viewable)</text></svg>`
+    missingCache.set(name, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`)
+  }
+  return missingCache.get(name)!
+}
+
+export function figureSrc(attrs: Record<string, any>): string {
+  if (attrs.file) return assetHooks.resolve(attrs.file) ?? missingImage(attrs.file)
+  return attrs.src || missingImage(attrs.name)
+}
+
+function blockInsertPos(view: EditorView, pos: number): number {
+  const { doc } = view.state
+  const $p = doc.resolve(Math.min(pos, doc.content.size))
+  if ($p.depth === 0) return $p.pos
+  return $p.parentOffset === 0 && $p.depth === 1 ? $p.before(1) : $p.after(1)
+}
+
+export function insertFigureFiles(view: EditorView, paths: string[], pos?: number) {
+  let at = blockInsertPos(view, pos ?? view.state.selection.from)
+  let tr = view.state.tr
+  for (const file of paths) {
+    const node = view.state.schema.nodes.figure.create({ file, name: file.split('/').pop() })
+    tr = tr.insert(at, node)
+    at += node.nodeSize
+  }
+  view.dispatch(tr)
+}
+
 export async function insertImageFiles(view: EditorView, files: File[], pos?: number) {
   const images = files.filter((f) => f.type.startsWith('image/'))
-  let at = pos
+  const paths: string[] = []
   for (const f of images) {
-    const src = await readFileAsDataURL(f)
-    const node = view.state.schema.nodes.figure.create({ src, name: f.name })
-    const { state } = view
-    let insertAt = at ?? state.selection.from
-    const $p = state.doc.resolve(Math.min(insertAt, state.doc.content.size))
-    // figures are blocks: put them between top-level blocks
-    if ($p.depth > 0) insertAt = $p.parentOffset === 0 && $p.depth === 1 ? $p.before(1) : $p.after(1)
-    view.dispatch(state.tr.insert(insertAt, node))
-    at = insertAt + node.nodeSize
+    const path = await assetHooks.addImage(f)
+    if (path) paths.push(path)
   }
-  return images.length
+  if (paths.length) insertFigureFiles(view, paths, pos)
+  return paths.length
 }
 
 function makeFigureView({ node, editor, getPos }: { node: PMNode; editor: Editor; getPos: () => number | undefined }) {
@@ -113,7 +145,9 @@ function makeFigureView({ node, editor, getPos }: { node: PMNode; editor: Editor
   dom.append(frame, caption)
 
   const apply = (n: PMNode) => {
-    if (img.getAttribute('src') !== n.attrs.src) img.src = n.attrs.src
+    const src = figureSrc(n.attrs)
+    if (img.getAttribute('src') !== src) img.src = src
+    dom.title = n.attrs.file ?? ''
     frame.style.width = `${(n.attrs.width * 100).toFixed(1)}%`
     dom.dataset.align = n.attrs.align
     if (document.activeElement !== capInput) capInput.value = n.attrs.caption ?? ''
@@ -123,6 +157,8 @@ function makeFigureView({ node, editor, getPos }: { node: PMNode; editor: Editor
     for (const [k, b] of Object.entries(alignBtns)) b.classList.toggle('active', k === n.attrs.align)
   }
   apply(node)
+  const onAssets = () => apply(current)
+  assetEvents.addEventListener('change', onAssets)
 
   // Corner resize: width is stored as a fraction of the text width (\linewidth).
   handles.forEach((h) => {
@@ -176,6 +212,9 @@ function makeFigureView({ node, editor, getPos }: { node: PMNode; editor: Editor
     ignoreMutation() {
       return true
     },
+    destroy() {
+      assetEvents.removeEventListener('change', onAssets)
+    },
   }
 }
 
@@ -187,6 +226,7 @@ export const Figure = Node.create({
   selectable: true,
   addAttributes() {
     return {
+      file: { default: '' },
       src: { default: '' },
       name: { default: 'image.png' },
       width: { default: 0.6 },
@@ -201,7 +241,8 @@ export const Figure = Node.create({
         getAttrs: (el) => {
           const e = el as HTMLElement
           return {
-            src: e.querySelector('img')?.getAttribute('src') ?? '',
+            file: e.dataset.file ?? '',
+            src: e.dataset.file ? '' : e.querySelector('img')?.getAttribute('src') ?? '',
             width: parseFloat(e.dataset.width ?? '0.6'),
             align: e.dataset.align ?? 'center',
             caption: e.querySelector('figcaption')?.textContent ?? '',
@@ -214,25 +255,13 @@ export const Figure = Node.create({
   renderHTML({ node, HTMLAttributes }) {
     return [
       'figure',
-      mergeAttributes(HTMLAttributes, { 'data-figure': '', 'data-width': node.attrs.width, 'data-align': node.attrs.align }),
-      ['img', { src: node.attrs.src }],
+      mergeAttributes(HTMLAttributes, { 'data-figure': '', 'data-file': node.attrs.file, 'data-width': node.attrs.width, 'data-align': node.attrs.align }),
+      ['img', { src: figureSrc(node.attrs) }],
       ['figcaption', node.attrs.caption],
     ]
   },
   addNodeView() {
     return makeFigureView as any
-  },
-  addCommands() {
-    return {
-      insertFigure:
-        (attrs, pos) =>
-        ({ state, dispatch }) => {
-          const node = this.type.create(attrs)
-          const at = pos ?? state.selection.$from.after(Math.max(1, Math.min(1, state.selection.$from.depth)))
-          dispatch?.(state.tr.insert(at, node))
-          return true
-        },
-    }
   },
   addProseMirrorPlugins() {
     return [
@@ -241,6 +270,13 @@ export const Figure = Node.create({
         props: {
           handleDrop(view, event, _slice, moved) {
             if (moved) return false
+            const assetPath = event.dataTransfer?.getData('application/x-vlx-asset')
+            if (assetPath) {
+              event.preventDefault()
+              const coords = view.posAtCoords({ left: event.clientX, top: event.clientY })
+              insertFigureFiles(view, [assetPath], coords?.pos)
+              return true
+            }
             const files = Array.from(event.dataTransfer?.files ?? []).filter((f) => f.type.startsWith('image/'))
             if (!files.length) return false
             event.preventDefault()

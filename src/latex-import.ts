@@ -57,7 +57,7 @@ const SYMBOLS: Record<string, string> = {
   aa: 'å',
 }
 
-const IGNORE_WITH_ARG = new Set(['label', 'vspace', 'vspace*', 'hspace', 'hspace*', 'pagestyle', 'thispagestyle', 'setcounter', 'addtocounter', 'bibliographystyle', 'bibliography', 'input', 'include', 'usepackage', 'documentclass', 'setlength', 'addcontentsline', 'newcommand', 'renewcommand', 'geometry', 'hypersetup', 'graphicspath', 'linespread', 'setstretch', 'fontsize', 'definecolor'])
+const IGNORE_WITH_ARG = new Set(['label', 'vspace', 'vspace*', 'hspace', 'hspace*', 'pagestyle', 'thispagestyle', 'setcounter', 'addtocounter', 'bibliographystyle', 'bibliography', 'usepackage', 'documentclass', 'setlength', 'addcontentsline', 'newcommand', 'renewcommand', 'geometry', 'hypersetup', 'graphicspath', 'linespread', 'setstretch', 'fontsize', 'definecolor'])
 const IGNORE = new Set(['noindent', 'indent', 'centering', 'raggedright', 'raggedleft', 'medskip', 'bigskip', 'smallskip', 'maketitle', 'tableofcontents', 'listoffigures', 'listoftables', 'normalfont', 'rmfamily', 'sffamily', 'ttfamily', 'upshape', 'mdseries', 'selectfont', 'hfill', 'vfill', 'protect', 'relax', 'null', 'appendix', 'frontmatter', 'mainmatter', 'backmatter', 'hline', 'toprule', 'midrule', 'bottomrule', 'nolinebreak', 'linebreak', 'sloppy', 'clearpage', 'cleardoublepage', 'FloatBarrier', 'onehalfspacing', 'doublespacing', 'singlespacing'])
 
 function stripComments(src: string): string {
@@ -438,11 +438,17 @@ class Parser {
         }
         if (name === 'includegraphics') {
           const opt = readOpt()
-          const file = readArg()
+          const raw = readArg().trim()
           const w = /width\s*=\s*([\d.]*)\s*\\(linewidth|textwidth|columnwidth)/.exec(opt ?? '')
-          const fig: JSONContent = { type: 'figure', attrs: { src: placeholderImage(file), name: file.split('/').pop(), width: w ? parseFloat(w[1] || '1') : 0.6 } }
-          if (inlineOnly) this.inlineBuf.push({ type: 'text', text: `[${file}]` })
+          const file = resolveImage(raw) ?? raw
+          const fig: JSONContent = { type: 'figure', attrs: { file, name: file.split('/').pop(), width: w ? Math.min(1, parseFloat(w[1] || '1')) : 0.6 } }
+          if (inlineOnly) this.text(`[${raw}]`, st)
           else this.pushBlock(fig)
+          continue
+        }
+        if ((name === 'input' || name === 'include' || name === 'subfile') && !inlineOnly) {
+          const raw = readArg().trim()
+          this.pushBlock({ type: 'include', attrs: { file: resolveInput(raw) } })
           continue
         }
         const style = (patch: Style) => {
@@ -702,27 +708,57 @@ class Parser {
   }
 }
 
-let imageFiles: Record<string, string> = {}
+type Resolver = (name: string) => string | null
 
-function placeholderImage(name: string): string {
-  const key = name.replace(/^\.\//, '')
-  const hit =
-    imageFiles[key] ??
-    Object.entries(imageFiles).find(([k]) => k === key || k.endsWith('/' + key) || k.replace(/\.[^.]+$/, '') === key || k.replace(/\.[^.]+$/, '').endsWith('/' + key))?.[1]
-  if (hit) return hit
-  const label = name.replace(/[<&>"]/g, '')
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240"><rect width="100%" height="100%" fill="#eef0f4" stroke="#b8bfcc" stroke-dasharray="6 4"/><text x="50%" y="50%" font-family="sans-serif" font-size="16" fill="#68718a" text-anchor="middle">${label} — drop the image file here</text></svg>`
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+let resolveImage: Resolver = () => null
+let resolveInput: (name: string) => string = (n) => (/\.[a-z]+$/i.test(n) ? n : `${n}.tex`)
+
+/** `\\newcommand`-style definitions, turned into MathLive macros. */
+export function parseMacros(preamble: string): Record<string, string | { def: string; args: number }> {
+  const out: Record<string, string | { def: string; args: number }> = {}
+  const src = stripComments(preamble)
+  const re = /\\(?:re)?newcommand\*?\s*\{?\\([a-zA-Z]+)\}?\s*(?:\[(\d)\])?\s*(?:\[[^\]]*\])?\s*\{/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(src))) {
+    const start = m.index + m[0].length - 1
+    const end = matchClose(src, start)
+    const def = src.slice(start + 1, end)
+    out[m[1]] = m[2] ? { def, args: Number(m[2]) } : def
+  }
+  const ops = /\\DeclareMathOperator\*?\s*\{?\\([a-zA-Z]+)\}?\s*\{([^}]*)\}/g
+  while ((m = ops.exec(src))) out[m[1]] = `\\operatorname{${m[2]}}`
+  const defs = /\\def\s*\\([a-zA-Z]+)\s*\{/g
+  while ((m = defs.exec(src))) {
+    const start = m.index + m[0].length - 1
+    out[m[1]] = src.slice(start + 1, matchClose(src, start))
+  }
+  return out
+}
+
+export function graphicsPaths(preamble: string): string[] {
+  const m = /\\graphicspath\s*\{((?:\s*\{[^}]*\})*)\s*\}/.exec(preamble)
+  if (!m) return []
+  return [...m[1].matchAll(/\{([^}]*)\}/g)].map((x) => x[1])
 }
 
 export interface ImportResult {
   doc: JSONContent
   settings: Partial<DocSettings>
   title?: string
+  /** the original preamble, when the source is not a Visual LaTeX export */
+  preamble?: string
 }
 
-export function fromLatex(source: string, images: Record<string, string> = {}): ImportResult {
-  imageFiles = images
+export interface ImportOptions {
+  /** maps an \\includegraphics argument to a project file path */
+  resolveImage?: Resolver
+  /** maps an \\input argument to a project file path */
+  resolveInput?: (name: string) => string
+}
+
+export function fromLatex(source: string, opts: ImportOptions = {}): ImportResult {
+  resolveImage = opts.resolveImage ?? (() => null)
+  resolveInput = opts.resolveInput ?? ((n) => (/\.[a-z]+$/i.test(n) ? n : `${n}.tex`))
   const src = stripComments(source.replace(/\r\n?/g, '\n'))
   const settings: Partial<DocSettings> = {}
   const cls = /\\documentclass(?:\[([^\]]*)\])?\{([^}]*)\}/.exec(src)
@@ -738,15 +774,15 @@ export function fromLatex(source: string, images: Record<string, string> = {}): 
 
   const begin = src.indexOf('\\begin{document}')
   const end = src.lastIndexOf('\\end{document}')
-  const preamble = begin >= 0 ? src.slice(0, begin) : ''
+  const head = begin >= 0 ? src.slice(0, begin) : ''
   const body = begin >= 0 ? src.slice(begin + '\\begin{document}'.length, end >= 0 ? end : undefined) : src
 
   const meta: Parser['meta'] = {}
   const grab = (cmd: 'title' | 'author' | 'date') => {
-    const m = new RegExp(`\\\\${cmd}\\s*\\{`).exec(preamble)
+    const m = new RegExp(`\\\\${cmd}\\s*\\{`).exec(head)
     if (m) {
       const start = m.index + m[0].length - 1
-      meta[cmd] = preamble.slice(start + 1, matchClose(preamble, start))
+      meta[cmd] = head.slice(start + 1, matchClose(head, start))
     }
   }
   grab('title')
@@ -759,5 +795,7 @@ export function fromLatex(source: string, images: Record<string, string> = {}): 
   const content = p.blocks.length ? p.blocks : [{ type: 'paragraph' }]
   const firstLine = /^%\s*(.+?)\s+—\s+created with Visual LaTeX/m.exec(source)?.[1]
   const title = firstLine ?? meta.title?.replace(/\\[a-zA-Z]+|[{}]/g, '').trim()
-  return { doc: { type: 'doc', content }, settings, title }
+  const rawBegin = source.indexOf('\\begin{document}')
+  const preamble = rawBegin >= 0 && !firstLine && /\\documentclass/.test(source) ? source.slice(0, rawBegin).replace(/\s+$/, '') + '\n' : undefined
+  return { doc: { type: 'doc', content }, settings, title, preamble }
 }

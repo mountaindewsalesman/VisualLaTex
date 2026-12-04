@@ -113,11 +113,12 @@ y &= 2
       doc({ type: 'figure', attrs: { src, name: 'x.png', width: 0.4, align: 'right', caption: 'A 50% cut' } }, p(t('after'))),
       DEFAULT_SETTINGS,
     )
-    const back = fromLatex(tex, Object.fromEntries(images.map((i) => [i.name, i.src])))
+    const map: Record<string, string> = Object.fromEntries(images.map((i) => [i.name, i.name]))
+    const back = fromLatex(tex, { resolveImage: (n) => map[n] ?? null })
     const fig = back.doc.content!.find((n) => n.type === 'figure')!
-    expect(fig.attrs).toMatchObject({ src, width: 0.4, caption: 'A 50% cut' })
-    const back2 = fromLatex(toLatex(doc({ type: 'figure', attrs: { src, name: 'x.png', width: 0.4, align: 'right', caption: '' } }), DEFAULT_SETTINGS).tex, { 'images/x.png': src })
-    expect(back2.doc.content![0].attrs).toMatchObject({ align: 'right', src })
+    expect(fig.attrs).toMatchObject({ file: 'images/x.png', width: 0.4, caption: 'A 50% cut' })
+    const back2 = fromLatex(toLatex(doc({ type: 'figure', attrs: { file: 'images/x.png', name: 'x.png', width: 0.4, align: 'right', caption: '' } }), DEFAULT_SETTINGS).tex)
+    expect(back2.doc.content![0].attrs).toMatchObject({ align: 'right', file: 'images/x.png' })
   })
 
   it('round-trips tables', () => {

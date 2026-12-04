@@ -1,21 +1,27 @@
 import './style.css'
 import { Editor, Node, Extension, type JSONContent } from '@tiptap/core'
+import { EditorState, Selection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { TextStyle, Color, FontSize } from '@tiptap/extension-text-style'
 import TextAlign from '@tiptap/extension-text-align'
 import { TableKit } from '@tiptap/extension-table'
 import { Placeholder } from '@tiptap/extensions'
-import { EditorState } from '@tiptap/pm/state'
-import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
 
-import { MathInline, MathDisplay, MathKeys } from './math'
+import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks } from './math'
 import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeometry } from './pages'
-import { Figure, insertImageFiles } from './figure'
+import { Figure, insertImageFiles, insertFigureFiles, assetHooks, assetEvents } from './figure'
+import { Include, includeHooks } from './include'
 import { SlashCommands } from './slash'
-import { toLatex, dataUrlToBytes, SIZES, sizeCmdFromCss, DEFAULT_SETTINGS, type DocSettings } from './latex-export'
-import { fromLatex } from './latex-import'
-import { listDocs, loadDoc, saveDoc, deleteDoc, lastDocId, newId, type StoredDoc } from './storage'
-import { WELCOME_TEX } from './welcome'
+import { dataUrlToBytes, SIZES, sizeCmdFromCss, DEFAULT_SETTINGS, type DocSettings } from './latex-export'
+import { fromLatex, parseMacros } from './latex-import'
+import { loadProject, loadAssets, saveProject, setLast, listProjects, lastProjectId, listFolders, folderChain, newId } from './storage'
+import {
+  newProject, projectText, projectToFiles, texFileSource, filesToProject, uniquePath, basename, dirname, extname,
+  isImagePath, emptyDoc, MIME, type Project, type AssetData,
+} from './project'
+import { createFilePanel, projectResolvers } from './files'
+import { createLibrary, singleProjectZip, projectToVlx, safeName } from './library'
+import { WELCOME_FILES } from './welcome'
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T
 
@@ -34,8 +40,8 @@ const Title = Node.create({
   },
 })
 
-const SizeKeys = Extension.create({
-  name: 'sizeKeys',
+const AppKeys = Extension.create({
+  name: 'appKeys',
   addKeyboardShortcuts() {
     return {
       'Mod->': () => stepSize(1),
@@ -47,14 +53,16 @@ const SizeKeys = Extension.create({
       'Mod-Shift-r': () => this.editor.commands.setTextAlign('right'),
       'Mod-Shift-j': () => this.editor.commands.unsetTextAlign(),
       'Mod-k': () => (setLink(), true),
-      'Mod-s': () => (flushSave(), toast('Saved in this browser — use Download for .tex / .zip'), true),
     }
   },
 })
 
-/* --------------------------------------------------------------- settings */
+/* ----------------------------------------------------------------- state */
 
-let settings: DocSettings = { ...DEFAULT_SETTINGS }
+let project: Project = newProject('pending', 'Untitled project', null)
+let assets: AssetData = {}
+let active = 'main.tex'
+let settings: DocSettings = project.settings
 const pagesEl = $('#pages')
 let printing = false
 
@@ -85,10 +93,25 @@ function applySettings() {
 
 /* ------------------------------------------------------------------ editor */
 
-const imageInput = $<HTMLInputElement>('#image-input')
+const imageInput = document.createElement('input')
+imageInput.type = 'file'
+imageInput.accept = 'image/*'
+imageInput.multiple = true
 const pickImage = () => imageInput.click()
 
 const pagination = createPagination({ container: pagesEl, sheets: $('#sheets'), geometry })
+
+function includeSubfile() {
+  const name = window.prompt('Sub-file to include (created if it does not exist)', uniquePath(project, 'sections/section.tex'))
+  if (!name) return
+  let path = name.trim().replace(/^\/+/, '')
+  if (!extname(path)) path += '.tex'
+  if (!(path in project.files)) {
+    project.files[path] = { kind: 'tex', content: emptyDoc() }
+    commit()
+  }
+  insertInclude(path)
+}
 
 const editor = new Editor({
   element: $('#editor'),
@@ -114,15 +137,15 @@ const editor = new Editor({
     MathInline,
     MathDisplay,
     MathKeys,
+    MathClipboard,
     PageBreak,
     Figure,
-    SlashCommands(pickImage),
-    SizeKeys,
+    Include,
+    SlashCommands(pickImage, includeSubfile),
+    AppKeys,
     paginationExtension(pagination),
   ],
-  editorProps: {
-    attributes: { spellcheck: 'true' },
-  },
+  editorProps: { attributes: { spellcheck: 'true' } },
 })
 ;(window as any).editor = editor
 
@@ -148,6 +171,311 @@ imageInput.addEventListener('change', async () => {
   imageInput.value = ''
   if (files.length) await insertImageFiles(editor.view, files)
   editor.commands.focus()
+})
+
+/* ------------------------------------------------------ project <-> hooks */
+
+assetHooks.resolve = (path) => {
+  const meta = project.assets[path]
+  return meta && meta.mime.startsWith('image/') ? (assets[path] ?? null) : null
+}
+assetHooks.addImage = async (file) => {
+  const ext = extname(file.name) || Object.entries(MIME).find(([, m]) => m === file.type)?.[0] || 'png'
+  const stem = (file.name.replace(/\.[^.]+$/, '') || 'image').replace(/[^\w-]+/g, '-')
+  const dir = Object.keys(project.assets).some((a) => a.startsWith('figures/')) ? 'figures' : 'images'
+  const path = uniquePath(project, `${dir}/${stem}.${ext}`)
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  const mime = file.type || MIME[ext] || 'image/png'
+  assets[path] = `data:${mime};base64,${btoa(bin)}`
+  project.assets[path] = { mime, size: bytes.length }
+  commit({ assets: true })
+  return path
+}
+
+includeHooks.exists = (path) => path in project.files
+includeHooks.open = (path) => {
+  if (!(path in project.files)) {
+    project.files[path] = { kind: 'tex', content: emptyDoc() }
+    commit()
+  }
+  openPath(path)
+}
+includeHooks.outline = (path) => {
+  const f = project.files[path]
+  if (!f || f.kind !== 'tex') return []
+  return (f.content.content ?? [])
+    .filter((n) => n.type === 'heading' || n.type === 'title')
+    .slice(0, 6)
+    .map((n) => (n.content ?? []).map((c) => c.text ?? '').join(''))
+}
+
+function insertInclude(path: string) {
+  openPath(active)
+  const { state } = editor
+  const $from = state.selection.$from
+  const pos = $from.depth >= 1 ? $from.after(1) : $from.pos
+  editor.view.dispatch(state.tr.insert(pos, state.schema.nodes.include.create({ file: path })))
+  editor.commands.focus()
+}
+
+latexHooks.parse = (text) => fromLatex(text, projectResolvers(project, dirname(active))).doc
+
+/* ------------------------------------------------------------ open/save */
+
+const nameInput = $<HTMLInputElement>('#doc-name')
+const status = $('#save-status')
+let saveTimer: number | undefined
+let dirty = false
+let assetsDirty = false
+
+/** Writes the editor's content into the project model. */
+function syncActive() {
+  const f = project.files[active]
+  if (f?.kind === 'tex' && !views.pages.hidden) f.content = editor.getJSON()
+}
+
+async function flushSave() {
+  window.clearTimeout(saveTimer)
+  if (!dirty && !assetsDirty) return
+  syncActive()
+  project.name = nameInput.value.trim() || 'Untitled project'
+  project.settings = settings
+  project.updated = Date.now()
+  project.text = projectText(project)
+  const withAssets = assetsDirty
+  dirty = assetsDirty = false
+  try {
+    await saveProject(project, withAssets ? assets : undefined)
+    status.textContent = 'Saved'
+    library.invalidate()
+  } catch (err) {
+    console.error(err)
+    status.textContent = 'Not saved!'
+  }
+}
+
+function scheduleSave() {
+  dirty = true
+  status.textContent = 'Saving…'
+  window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(flushSave, 600)
+}
+
+/** Something in the project changed outside the editor: save and refresh views. */
+function commit(opts: { assets?: boolean } = {}) {
+  if (opts.assets) {
+    assetsDirty = true
+    assetEvents.dispatchEvent(new Event('change'))
+  }
+  scheduleSave()
+  filePanel.render()
+  updateChrome()
+  refreshIncludes()
+}
+
+/** \input blocks show the state of their files; nudge them to re-render. */
+function refreshIncludes() {
+  const { state } = editor
+  let tr = state.tr
+  state.doc.descendants((n, pos) => {
+    if (n.type.name === 'include') tr = tr.setNodeAttribute(pos, 'file', n.attrs.file)
+  })
+  if (tr.docChanged) editor.view.dispatch(tr.setMeta('addToHistory', false))
+}
+
+editor.on('update', scheduleSave)
+nameInput.addEventListener('input', () => {
+  scheduleSave()
+  document.title = `${nameInput.value || 'Untitled project'} — Visual LaTeX`
+})
+nameInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') editor.commands.focus('start')
+})
+window.addEventListener('beforeunload', () => {
+  if (dirty || assetsDirty) flushSave()
+})
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushSave()
+})
+
+const views = { pages: $('#scroller'), text: $('#text-view'), asset: $('#asset-view') }
+function loadIntoEditor(content: JSONContent) {
+  editor.commands.setContent(content, { emitUpdate: false })
+  const { state } = editor.view
+  editor.view.updateState(EditorState.create({ doc: state.doc, plugins: state.plugins, selection: Selection.atStart(state.doc) }))
+  views.pages.scrollTop = 0
+}
+
+function showView(v: keyof typeof views) {
+  for (const [k, el] of Object.entries(views)) el.hidden = k !== v
+  $('#toolbar').classList.toggle('disabled', v !== 'pages')
+  if (v === 'pages') pagination.relayout()
+}
+
+function openPath(path: string) {
+  syncActive()
+  const f = project.files[path]
+  if (f?.kind === 'tex') {
+    if (path !== active || views.pages.hidden) {
+      const changed = path !== active
+      active = path
+      if (changed) loadIntoEditor(f.content)
+    }
+    showView('pages')
+  } else if (f?.kind === 'text') {
+    active = path
+    $('#text-path').textContent = path
+    $<HTMLTextAreaElement>('#text-editor').value = f.text
+    showView('text')
+  } else if (project.assets[path]) {
+    showAsset(path)
+    filePanel.render()
+    return
+  } else return
+  updateChrome()
+  filePanel.render()
+}
+
+let previewPath = ''
+function showAsset(path: string) {
+  previewPath = path
+  const meta = project.assets[path]
+  $('#asset-path').textContent = path
+  $('#asset-info').textContent = `${meta.mime} · ${(meta.size / 1024).toFixed(meta.size > 102400 ? 0 : 1)} KB`
+  const img = $<HTMLImageElement>('#asset-img')
+  const viewable = meta.mime.startsWith('image/') && !!assets[path]
+  img.hidden = !viewable
+  $('#asset-none').hidden = viewable
+  if (viewable) img.src = assets[path]
+  const target = project.files[active]?.kind === 'tex' ? active : project.main
+  const ins = $<HTMLButtonElement>('#asset-insert')
+  ins.disabled = !isImagePath(path)
+  ins.textContent = `Insert into ${basename(target)}`
+  showView('asset')
+}
+$('#asset-insert').addEventListener('click', () => {
+  openPath(project.files[active]?.kind === 'tex' ? active : project.main)
+  insertFigureFiles(editor.view, [previewPath])
+})
+$('#asset-download').addEventListener('click', () => {
+  if (assets[previewPath]) download(basename(previewPath), dataUrlToBytes(assets[previewPath]) as BlobPart, project.assets[previewPath].mime)
+})
+$<HTMLTextAreaElement>('#text-editor').addEventListener('input', (e) => {
+  const f = project.files[active]
+  if (f?.kind === 'text') f.text = (e.target as HTMLTextAreaElement).value
+  scheduleSave()
+})
+
+async function updateChrome() {
+  const chip = $('#file-chip')
+  const single = Object.keys(project.files).length === 1 && active === 'main.tex'
+  chip.textContent = active
+  chip.hidden = single
+  chip.classList.toggle('is-main', active === project.main)
+  chip.title = active === project.main ? 'Main file' : 'Sub-file'
+  const chain = folderChain(await listFolders(), project.folderId)
+  $('#doc-path').textContent = chain.map((f) => f.name + ' /').join(' ')
+}
+
+async function openProject(id: string) {
+  await flushSave()
+  const p = await loadProject(id)
+  if (!p) return
+  project = p
+  assets = await loadAssets(id)
+  settings = { ...DEFAULT_SETTINGS, ...p.settings }
+  setMathMacros(p.preamble ? parseMacros(p.preamble) : {})
+  nameInput.value = p.name
+  document.title = `${p.name} — Visual LaTeX`
+  applySettings()
+  active = p.main in p.files && p.files[p.main].kind === 'tex' ? p.main : (Object.keys(p.files).find((k) => p.files[k].kind === 'tex') ?? 'main.tex')
+  if (!(active in p.files)) p.files[active] = { kind: 'tex', content: emptyDoc() }
+  showView('pages')
+  loadIntoEditor((p.files[active] as { content: JSONContent }).content)
+  assetEvents.dispatchEvent(new Event('change'))
+  status.textContent = 'Saved'
+  dirty = assetsDirty = false
+  await setLast(id)
+  filePanel.render()
+  updateChrome()
+  updateToolbar()
+}
+
+async function createAndOpen(p: Project, data: AssetData = {}) {
+  await saveProject(p, data)
+  await openProject(p.id)
+}
+
+/* ----------------------------------------------------------------- panels */
+
+const filePanel = createFilePanel($('#files-panel'), {
+  project: () => project,
+  assets: () => assets,
+  active: () => active,
+  open: openPath,
+  commit,
+  insertFigure: (path) => {
+    openPath(project.files[active]?.kind === 'tex' ? active : project.main)
+    insertFigureFiles(editor.view, [path])
+  },
+  insertInclude,
+  toast,
+  download,
+})
+
+const filesBtn = $('#files-btn')
+const setFilesOpen = (open: boolean) => {
+  document.body.classList.toggle('files-open', open)
+  filesBtn.classList.toggle('active', open)
+  localStorage.setItem('vlx:files-open', open ? '1' : '0')
+  pagination.relayout()
+}
+setFilesOpen((localStorage.getItem('vlx:files-open') ?? (window.innerWidth > 1100 ? '1' : '0')) === '1')
+filesBtn.addEventListener('click', () => setFilesOpen(!document.body.classList.contains('files-open')))
+
+const drawer = $('#drawer')
+const scrim = $('#scrim')
+function closeDrawer() {
+  drawer.classList.remove('open')
+  scrim.classList.remove('open')
+}
+function openDrawer(focusSearch = false) {
+  library.render()
+  drawer.classList.add('open')
+  scrim.classList.add('open')
+  if (focusSearch) library.focusSearch()
+}
+
+const library = createLibrary(drawer, {
+  currentId: () => project.id,
+  open: openProject,
+  flush: async () => {
+    if (dirty || assetsDirty) await flushSave()
+  },
+  toast,
+  download,
+  currentDeleted: async () => {
+    dirty = assetsDirty = false
+    const rest = await listProjects()
+    if (rest[0]) await openProject(rest[0].id)
+    else await createAndOpen(newProject(newId(), 'Untitled project', null))
+  },
+})
+drawer.addEventListener('opened', closeDrawer)
+$('#docs-btn').addEventListener('click', () => (drawer.classList.contains('open') ? closeDrawer() : openDrawer()))
+scrim.addEventListener('click', closeDrawer)
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'o') {
+    e.preventDefault()
+    openDrawer(true)
+  }
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
+    e.preventDefault()
+    dirty = true
+    flushSave().then(() => toast('Saved in this browser — use Download for .tex / .zip'))
+  }
 })
 
 /* ----------------------------------------------------------------- toolbar */
@@ -214,7 +542,6 @@ const commands: Record<string, () => void> = {
 }
 
 $('#toolbar').addEventListener('mousedown', (e) => {
-  // keep the caret in the document while clicking buttons
   if ((e.target as HTMLElement).closest('button')) e.preventDefault()
 })
 $('#toolbar').addEventListener('click', (e) => {
@@ -241,7 +568,6 @@ function updateToolbar() {
         ? 'right'
         : 'justify'
   for (const a of ['left', 'center', 'right', 'justify']) set(`align-${a}`, a === align)
-
   blockSel.value = editor.isActive('title')
     ? 'title'
     : editor.isActive('codeBlock')
@@ -262,135 +588,6 @@ function updateToolbar() {
 }
 editor.on('transaction', updateToolbar)
 
-/* --------------------------------------------------------------- documents */
-
-let currentId = ''
-const nameInput = $<HTMLInputElement>('#doc-name')
-const status = $('#save-status')
-let saveTimer: number | undefined
-let dirty = false
-
-function docName() {
-  return nameInput.value.trim() || 'Untitled document'
-}
-
-async function flushSave() {
-  if (!currentId) return
-  window.clearTimeout(saveTimer)
-  dirty = false
-  const doc: StoredDoc = { id: currentId, name: docName(), updated: Date.now(), content: editor.getJSON(), settings }
-  try {
-    await saveDoc(doc)
-    status.textContent = 'Saved'
-  } catch (err) {
-    console.error(err)
-    status.textContent = 'Not saved!'
-  }
-}
-
-function scheduleSave() {
-  dirty = true
-  status.textContent = 'Saving…'
-  window.clearTimeout(saveTimer)
-  saveTimer = window.setTimeout(flushSave, 600)
-}
-editor.on('update', scheduleSave)
-nameInput.addEventListener('input', scheduleSave)
-nameInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') editor.commands.focus('start')
-})
-window.addEventListener('beforeunload', () => {
-  if (dirty) flushSave()
-})
-
-async function openDoc(doc: StoredDoc) {
-  if (dirty) await flushSave()
-  currentId = doc.id
-  nameInput.value = doc.name
-  settings = { ...DEFAULT_SETTINGS, ...doc.settings }
-  applySettings()
-  editor.commands.setContent(doc.content, { emitUpdate: false })
-  // fresh history per document
-  const { state } = editor.view
-  editor.view.updateState(EditorState.create({ doc: state.doc, plugins: state.plugins }))
-  status.textContent = 'Saved'
-  updateToolbar()
-  renderDocList()
-  document.title = `${doc.name} — Visual LaTeX`
-}
-
-async function createDoc(name: string, content: JSONContent, s: Partial<DocSettings> = {}) {
-  const doc: StoredDoc = { id: newId(), name, updated: Date.now(), content, settings: { ...DEFAULT_SETTINGS, ...s } }
-  await saveDoc(doc)
-  await openDoc(doc)
-  return doc
-}
-
-async function renderDocList() {
-  const list = $('#doc-list')
-  const docs = await listDocs()
-  list.innerHTML = ''
-  for (const d of docs) {
-    const li = document.createElement('li')
-    li.className = d.id === currentId ? 'current' : ''
-    const open = document.createElement('button')
-    open.className = 'doc-open'
-    open.innerHTML = '<span class="doc-name"></span><span class="doc-date muted small"></span>'
-    open.querySelector('.doc-name')!.textContent = d.id === currentId ? docName() : d.name
-    open.querySelector('.doc-date')!.textContent = relTime(d.updated)
-    open.addEventListener('click', async () => {
-      const full = await loadDoc(d.id)
-      if (full) await openDoc(full)
-      closeDrawer()
-      editor.commands.focus('start')
-    })
-    const del = document.createElement('button')
-    del.className = 'doc-del'
-    del.title = 'Delete document'
-    del.textContent = '✕'
-    del.addEventListener('click', async () => {
-      if (!confirm(`Delete “${d.name}”? This cannot be undone.`)) return
-      await deleteDoc(d.id)
-      if (d.id === currentId) {
-        const rest = await listDocs()
-        const next = rest[0] && (await loadDoc(rest[0].id))
-        if (next) await openDoc(next)
-        else await createDoc('Untitled document', { type: 'doc', content: [{ type: 'paragraph' }] })
-      }
-      renderDocList()
-    })
-    li.append(open, del)
-    list.append(li)
-  }
-}
-
-function relTime(t: number) {
-  const s = (Date.now() - t) / 1000
-  if (s < 60) return 'just now'
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
-  return new Date(t).toLocaleDateString()
-}
-
-const drawer = $('#drawer')
-const scrim = $('#scrim')
-function closeDrawer() {
-  drawer.classList.remove('open')
-  scrim.classList.remove('open')
-}
-$('#docs-btn').addEventListener('click', () => {
-  renderDocList()
-  drawer.classList.toggle('open')
-  scrim.classList.toggle('open', drawer.classList.contains('open'))
-})
-scrim.addEventListener('click', closeDrawer)
-$('#new-doc').addEventListener('click', async () => {
-  await createDoc('Untitled document', { type: 'doc', content: [{ type: 'paragraph' }] })
-  closeDrawer()
-  nameInput.focus()
-  nameInput.select()
-})
-
 /* ---------------------------------------------------------- import/export */
 
 function download(name: string, data: BlobPart, type: string) {
@@ -402,32 +599,28 @@ function download(name: string, data: BlobPart, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 5000)
 }
 
-const fileBase = () => docName().replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'document'
-
-function exportLatex() {
-  return toLatex(editor.getJSON(), settings, docName())
+function exportReady() {
+  syncActive()
+  project.settings = settings
+  project.name = nameInput.value.trim() || 'Untitled project'
 }
 
-function downloadTex() {
-  const { tex, images } = exportLatex()
-  if (images.length) toast(`Tip: this document has ${images.length} image(s) — the .zip download includes them.`)
-  download(`${fileBase()}.tex`, tex, 'application/x-tex')
-}
-
-function downloadZip() {
-  const { tex, images } = exportLatex()
-  const files: Record<string, Uint8Array> = { 'main.tex': strToU8(tex) }
-  for (const im of images) files[im.name] = dataUrlToBytes(im.src)
-  download(`${fileBase()}.zip`, zipSync(files), 'application/zip')
-}
-
-function downloadVlx() {
-  const data = { format: 'visual-latex', version: 1, name: docName(), settings, content: editor.getJSON() }
-  download(`${fileBase()}.vlx`, JSON.stringify(data), 'application/json')
-}
+$('#export-menu').addEventListener('click', (e) => {
+  const a = ((e.target as HTMLElement).closest('button') as HTMLElement | null)?.dataset.action
+  exportReady()
+  if (a === 'download-tex') {
+    const path = project.files[active]?.kind === 'tex' ? active : project.main
+    download(basename(path), texFileSource(project, path).tex, 'application/x-tex')
+  } else if (a === 'download-zip') download(`${safeName(project.name)}.zip`, singleProjectZip(project, assets) as BlobPart, 'application/zip')
+  else if (a === 'download-vlx') download(`${safeName(project.name)}.vlx`, projectToVlx(project, assets), 'application/json')
+  else if (a === 'print') {
+    if (views.pages.hidden) openPath(project.main)
+    window.print()
+  } else if (a === 'overleaf') openInOverleaf()
+})
 
 function openInOverleaf() {
-  const { tex, images } = exportLatex()
+  const files = projectToFiles(project, assets)
   const form = document.createElement('form')
   form.method = 'POST'
   form.action = 'https://www.overleaf.com/docs'
@@ -439,81 +632,31 @@ function openInOverleaf() {
     i.value = value
     form.append(i)
   }
-  const texUrl = 'data:application/x-tex;base64,' + btoa(unescape(encodeURIComponent(tex)))
-  add('snip_uri[]', texUrl)
-  add('snip_name[]', 'main.tex')
-  for (const im of images) {
-    add('snip_uri[]', im.src)
-    add('snip_name[]', im.name)
+  for (const [path, bytes] of Object.entries(files)) {
+    if (path.endsWith('/')) continue
+    let bin = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    add('snip_uri[]', `data:${MIME[extname(path)] ?? 'text/plain'};base64,${btoa(bin)}`)
+    add('snip_name[]', path)
   }
+  add('main_document', project.main)
   add('engine', 'pdflatex')
   document.body.append(form)
   form.submit()
   form.remove()
 }
 
-const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp', pdf: 'application/pdf' }
-
-function bytesToDataUrl(bytes: Uint8Array, mime: string) {
-  let bin = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return `data:${mime};base64,${btoa(bin)}`
-}
-
-async function openFile(file: File) {
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
-  const base = file.name.replace(/\.[^.]+$/, '')
-  try {
-    if (ext === 'vlx' || ext === 'json') {
-      const data = JSON.parse(await file.text())
-      if (!data.content) throw new Error('Not a Visual LaTeX document')
-      await createDoc(data.name || base, data.content, data.settings)
-    } else if (ext === 'tex') {
-      const r = fromLatex(await file.text())
-      await createDoc(r.title || base, r.doc, r.settings)
-    } else if (ext === 'zip') {
-      const entries = unzipSync(new Uint8Array(await file.arrayBuffer()))
-      const texFiles = Object.keys(entries).filter((n) => n.endsWith('.tex') && !n.startsWith('__MACOSX'))
-      const main =
-        texFiles.find((n) => strFromU8(entries[n]).includes('\\begin{document}')) ?? texFiles[0]
-      if (!main) throw new Error('No .tex file in the archive')
-      const root = main.includes('/') ? main.slice(0, main.lastIndexOf('/') + 1) : ''
-      const images: Record<string, string> = {}
-      for (const [n, bytes] of Object.entries(entries)) {
-        const e = n.split('.').pop()!.toLowerCase()
-        if (MIME[e] && e !== 'pdf') images[n.startsWith(root) ? n.slice(root.length) : n] = bytesToDataUrl(bytes, MIME[e])
-      }
-      const r = fromLatex(strFromU8(entries[main]), images)
-      await createDoc(r.title || base, r.doc, r.settings)
-    } else {
-      throw new Error(`Can't open .${ext} files`)
-    }
-    toast(`Opened “${file.name}”`)
-    closeDrawer()
-  } catch (err) {
-    console.error(err)
-    toast(`Could not open ${file.name}: ${(err as Error).message}`)
-  }
-}
-
-const fileInput = $<HTMLInputElement>('#file-input')
-$('#open-file').addEventListener('click', () => fileInput.click())
-fileInput.addEventListener('change', () => {
-  const f = fileInput.files?.[0]
-  fileInput.value = ''
-  if (f) openFile(f)
-})
-
-// Dropping .tex / .zip / .vlx anywhere opens it as a new document.
+// Dropping .tex / .zip / .vlx on the page (outside the file panel) opens it as a new project.
 window.addEventListener(
   'drop',
   (e) => {
+    if ((e.target as HTMLElement).closest?.('#files-panel, #drawer')) return
     const files = Array.from(e.dataTransfer?.files ?? [])
     const doc = files.find((f) => /\.(tex|zip|vlx)$/i.test(f.name))
     if (doc) {
       e.preventDefault()
       e.stopPropagation()
-      openFile(doc)
+      library.importFile(doc, project.folderId)
     }
   },
   true,
@@ -542,15 +685,6 @@ document.addEventListener('click', (e) => {
   if (!(e.target as HTMLElement).closest('.menu')) document.querySelectorAll('.menu.open').forEach((m) => m.classList.remove('open'))
 })
 
-$('#export-menu').addEventListener('click', (e) => {
-  const a = ((e.target as HTMLElement).closest('button') as HTMLElement | null)?.dataset.action
-  if (a === 'download-tex') downloadTex()
-  else if (a === 'download-zip') downloadZip()
-  else if (a === 'download-vlx') downloadVlx()
-  else if (a === 'print') window.print()
-  else if (a === 'overleaf') openInOverleaf()
-})
-
 const onSetting = (sel: string, fn: (el: HTMLInputElement & HTMLSelectElement) => void) =>
   $(sel).addEventListener('change', (e) => {
     fn(e.target as HTMLInputElement & HTMLSelectElement)
@@ -571,17 +705,21 @@ document.querySelectorAll('.modal').forEach((m) => {
   })
 })
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') document.querySelectorAll<HTMLElement>('.modal').forEach((m) => (m.hidden = true))
+  if (e.key === 'Escape') {
+    document.querySelectorAll<HTMLElement>('.modal').forEach((m) => (m.hidden = true))
+    closeDrawer()
+  }
 })
 
 $('#help-btn').addEventListener('click', () => openModal('#help-modal'))
 
 const sourceText = $<HTMLTextAreaElement>('#source-text')
-let sourceImages: { name: string; src: string }[] = []
+let sourcePath = ''
 $('#source-btn').addEventListener('click', () => {
-  const { tex, images } = exportLatex()
-  sourceImages = images
-  sourceText.value = tex
+  exportReady()
+  sourcePath = project.files[active]?.kind === 'tex' ? active : project.main
+  sourceText.value = texFileSource(project, sourcePath).tex
+  $('#source-title').textContent = sourcePath
   openModal('#source-modal')
   sourceText.focus()
   sourceText.setSelectionRange(0, 0)
@@ -592,14 +730,18 @@ $('#source-copy').addEventListener('click', async () => {
   toast('LaTeX copied to clipboard')
 })
 $('#source-apply').addEventListener('click', () => {
-  const images = Object.fromEntries(sourceImages.map((i) => [i.name, i.src]))
-  const r = fromLatex(sourceText.value, images)
+  const r = fromLatex(sourceText.value, projectResolvers(project, dirname(sourcePath)))
+  openPath(sourcePath)
   editor.chain().setContent(r.doc, { emitUpdate: true }).run()
-  settings = { ...settings, ...r.settings }
-  applySettings()
+  if (sourcePath === project.main) {
+    settings = { ...settings, ...r.settings }
+    project.preamble = r.preamble
+    setMathMacros(project.preamble ? parseMacros(project.preamble) : {})
+    applySettings()
+  }
   scheduleSave()
   $('#source-modal').hidden = true
-  toast('Document rebuilt from LaTeX (Ctrl+Z to undo)')
+  toast('Rebuilt from LaTeX (Ctrl+Z to undo)')
 })
 
 let toastTimer: number | undefined
@@ -628,18 +770,18 @@ window.addEventListener('afterprint', () => {
 
 async function boot() {
   applySettings()
-  const last = await lastDocId()
-  const doc = last ? await loadDoc(last) : undefined
-  if (doc) await openDoc(doc)
+  const last = await lastProjectId()
+  const all = await listProjects()
+  const id = last && all.some((p) => p.id === last) ? last : all[0]?.id
+  if (id) await openProject(id)
   else {
-    const docs = await listDocs()
-    const first = docs[0] && (await loadDoc(docs[0].id))
-    if (first) await openDoc(first)
-    else {
-      const r = fromLatex(WELCOME_TEX)
-      await createDoc('Welcome to Visual LaTeX', r.doc, r.settings)
-    }
+    const files: Record<string, Uint8Array> = {}
+    for (const [k, v] of Object.entries(WELCOME_FILES)) files[k] = new TextEncoder().encode(v)
+    const { project: p, data } = filesToProject(files, newId(), 'Welcome to Visual LaTeX')
+    p.name = 'Welcome to Visual LaTeX'
+    p.preamble = undefined
+    await createAndOpen(p, data)
   }
-  editor.commands.focus('end')
+  editor.commands.focus('start')
 }
 boot()

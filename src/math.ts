@@ -1,6 +1,7 @@
 import { Node, mergeAttributes, Extension, type Editor } from '@tiptap/core'
 import { Plugin, PluginKey, Selection, TextSelection, NodeSelection } from '@tiptap/pm/state'
-import type { EditorView } from '@tiptap/pm/view'
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
+import { Slice } from '@tiptap/pm/model'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { MathfieldElement } from 'mathlive'
 
@@ -13,12 +14,18 @@ const MACROS: Record<string, string> = Object.fromEntries(
   Object.entries(MATH_ALIASES).map(([k, v]) => [k, v]),
 )
 
+/** Macros defined in the project's preamble (\\newcommand…), shown live in equations. */
+let projectMacros: Record<string, any> = {}
+export function setMathMacros(m: Record<string, any>) {
+  projectMacros = m
+}
+
 function configureMathfield(mf: MathfieldElement) {
   mf.mathVirtualKeyboardPolicy = 'manual'
   mf.smartFence = true
   mf.smartSuperscript = true
   mf.popoverPolicy = 'auto'
-  mf.macros = { ...mf.macros, ...MACROS }
+  mf.macros = { ...mf.macros, ...MACROS, ...projectMacros }
   mf.inlineShortcuts = {
     ...mf.inlineShortcuts,
     infinity: '\\infty',
@@ -205,6 +212,33 @@ function makeMathView(display: boolean) {
       { capture: true },
     )
 
+    // Clipboard: copy as $…$ so it pastes as math anywhere; accept $…$ / \[…\] when pasting in.
+    const copyOut = (e: ClipboardEvent, cut: boolean) => {
+      const whole = mf.selectionIsCollapsed
+      const latex = whole ? mf.getValue() : mf.getValue(mf.selection, 'latex')
+      if (!latex || !e.clipboardData) return
+      e.preventDefault()
+      e.stopPropagation()
+      e.clipboardData.setData('text/plain', display && whole ? `$$${latex}$$` : `$${latex}$`)
+      e.clipboardData.setData(MATH_MIME, latex)
+      if (cut && !whole) mf.executeCommand('deleteBackward')
+    }
+    mf.addEventListener('copy', (e) => copyOut(e, false), { capture: true })
+    mf.addEventListener('cut', (e) => copyOut(e, true), { capture: true })
+    mf.addEventListener(
+      'paste',
+      (e: ClipboardEvent) => {
+        const cd = e.clipboardData
+        if (!cd) return
+        const raw = cd.getData(MATH_MIME) || cd.getData('text/plain')
+        if (!raw) return
+        e.preventDefault()
+        e.stopPropagation()
+        mf.insert(normalizeMath(stripMathDelimiters(raw)), { format: 'latex', selectionMode: 'after' })
+      },
+      { capture: true },
+    )
+
     mf.addEventListener('focus', () => dom.classList.add('editing'))
     mf.addEventListener('blur', () => {
       dom.classList.remove('editing')
@@ -324,6 +358,9 @@ export const MathDisplay = Node.create({
       `\\[${node.attrs.latex}\\]`,
     ]
   },
+  renderText({ node }) {
+    return `$$${node.attrs.latex}$$`
+  },
   addNodeView() {
     return makeMathView(true) as any
   },
@@ -353,6 +390,69 @@ export const MathDisplay = Node.create({
     }
   },
 })
+
+export const MATH_MIME = 'application/x-vlx-math'
+
+/** `$x$`, `$$x$$`, `\\(x\\)`, `\\[x\\]` -> `x` (other text is returned as is). */
+export function stripMathDelimiters(t: string): string {
+  const s = t.trim()
+  const m =
+    /^\$\$([\s\S]*)\$\$$/.exec(s) ?? /^\$([\s\S]*)\$$/.exec(s) ?? /^\\\[([\s\S]*)\\\]$/.exec(s) ?? /^\\\(([\s\S]*)\\\)$/.exec(s)
+  return (m ? m[1] : s).trim()
+}
+
+/**
+ * Copy & paste between the text and equations: a selection spanning text and
+ * equations copies as LaTeX ($…$) for other apps, and pasted text containing
+ * $…$ / \\[…\\] (or an equation copied from a math field) becomes live math.
+ */
+export const MathClipboard = Extension.create({
+  name: 'mathClipboard',
+  addProseMirrorPlugins() {
+    const key = new PluginKey('mathClipboard')
+    return [
+      new Plugin({
+        key,
+        props: {
+          handlePaste(view, event) {
+            const cd = event.clipboardData
+            if (!cd) return false
+            const $from = view.state.selection.$from
+            if ($from.parent.type.spec.code) return false
+            const math = cd.getData(MATH_MIME)
+            if (math) {
+              view.dispatch(view.state.tr.replaceSelectionWith(view.state.schema.nodes.mathInline.create({ latex: math })))
+              return true
+            }
+            if (cd.getData('text/html') || cd.files.length) return false
+            const text = cd.getData('text/plain')
+            if (!/\$[^$]+\$|\\\[[\s\S]+\\\]|\\\([\s\S]+\\\)|\\begin\{(equation|align)/.test(text)) return false
+            const parsed = latexHooks.parse(text)
+            if (!parsed) return false
+            const doc = view.state.schema.nodeFromJSON(parsed)
+            const slice = new Slice(doc.content, Math.min(1, Slice.maxOpen(doc.content).openStart), Math.min(1, Slice.maxOpen(doc.content).openEnd))
+            view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView())
+            return true
+          },
+          decorations(state) {
+            const sel = state.selection
+            if (sel.empty || sel instanceof NodeSelection) return null
+            const decos: Decoration[] = []
+            state.doc.nodesBetween(sel.from, sel.to, (node, pos) => {
+              if ((node.type.name === 'mathInline' || node.type.name === 'mathDisplay') && pos >= sel.from && pos + node.nodeSize <= sel.to) {
+                decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'in-selection' }))
+              }
+            })
+            return decos.length ? DecorationSet.create(state.doc, decos) : null
+          },
+        },
+      }),
+    ]
+  },
+})
+
+/** Set by the app: LaTeX text -> document JSON (keeps this module free of the parser). */
+export const latexHooks = { parse: (_text: string): any => null }
 
 /** `$` typed in text: open an inline equation (wrapping any selected text). */
 function startMath(view: EditorView, from: number, to: number): boolean {
