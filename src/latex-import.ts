@@ -1,0 +1,763 @@
+import type { JSONContent } from '@tiptap/core'
+import { SIZES, type DocSettings } from './latex-export'
+
+/**
+ * Best-effort LaTeX -> document converter. It understands the constructs the
+ * exporter writes plus the most common hand-written ones; unknown commands keep
+ * their text content.
+ */
+
+interface Style {
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  strike?: boolean
+  code?: boolean
+  link?: string
+  color?: string
+  size?: string
+}
+
+const HEADING_LEVEL: Record<string, number> = {
+  part: 1,
+  chapter: 1,
+  section: 1,
+  subsection: 2,
+  subsubsection: 3,
+  paragraph: 3,
+  subparagraph: 3,
+}
+
+const MATH_ENVS = new Set(['equation', 'equation*', 'align', 'align*', 'gather', 'gather*', 'multline', 'multline*', 'displaymath', 'eqnarray', 'eqnarray*', 'flalign', 'flalign*', 'alignat', 'alignat*'])
+
+const SYMBOLS: Record<string, string> = {
+  ldots: '…',
+  dots: '…',
+  textbackslash: '\\',
+  textasciitilde: '~',
+  textasciicircum: '^',
+  LaTeX: 'LaTeX',
+  TeX: 'TeX',
+  LaTeXe: 'LaTeX2e',
+  textendash: '–',
+  textemdash: '—',
+  S: '§',
+  P: '¶',
+  copyright: '©',
+  textregistered: '®',
+  texttrademark: '™',
+  pounds: '£',
+  euro: '€',
+  quad: '\u2003',
+  qquad: '\u2003\u2003',
+  ss: 'ß',
+  ae: 'æ',
+  oe: 'œ',
+  o: 'ø',
+  aa: 'å',
+}
+
+const IGNORE_WITH_ARG = new Set(['label', 'vspace', 'vspace*', 'hspace', 'hspace*', 'pagestyle', 'thispagestyle', 'setcounter', 'addtocounter', 'bibliographystyle', 'bibliography', 'input', 'include', 'usepackage', 'documentclass', 'setlength', 'addcontentsline', 'newcommand', 'renewcommand', 'geometry', 'hypersetup', 'graphicspath', 'linespread', 'setstretch', 'fontsize', 'definecolor'])
+const IGNORE = new Set(['noindent', 'indent', 'centering', 'raggedright', 'raggedleft', 'medskip', 'bigskip', 'smallskip', 'maketitle', 'tableofcontents', 'listoffigures', 'listoftables', 'normalfont', 'rmfamily', 'sffamily', 'ttfamily', 'upshape', 'mdseries', 'selectfont', 'hfill', 'vfill', 'protect', 'relax', 'null', 'appendix', 'frontmatter', 'mainmatter', 'backmatter', 'hline', 'toprule', 'midrule', 'bottomrule', 'nolinebreak', 'linebreak', 'sloppy', 'clearpage', 'cleardoublepage', 'FloatBarrier', 'onehalfspacing', 'doublespacing', 'singlespacing'])
+
+function stripComments(src: string): string {
+  const out: string[] = []
+  let inVerb = false
+  for (const line of src.split('\n')) {
+    if (/\\begin\{(verbatim|lstlisting|minted)\}/.test(line)) inVerb = true
+    if (inVerb) {
+      out.push(line)
+      if (/\\end\{(verbatim|lstlisting|minted)\}/.test(line)) inVerb = false
+      continue
+    }
+    let cut = -1
+    for (let i = 0; i < line.length; i++) {
+      if (line[i] === '\\') {
+        i++
+        continue
+      }
+      if (line[i] === '%') {
+        cut = i
+        break
+      }
+    }
+    // a comment eats the newline too
+    out.push(cut >= 0 ? line.slice(0, cut) + '\u0000' : line)
+  }
+  return out.join('\n').replace(/\u0000\n[ \t]*/g, '').replace(/\u0000/g, '')
+}
+
+/** Finds the index of the brace/bracket closing the one at `start`. */
+function matchClose(s: string, start: number, open = '{', close = '}'): number {
+  let depth = 0
+  for (let i = start; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\') {
+      i++
+      continue
+    }
+    if (c === open) depth++
+    else if (c === close) {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return s.length
+}
+
+function findEnvEnd(s: string, from: number, name: string): { bodyEnd: number; after: number } {
+  const esc = name.replace(/[*]/g, '\\*')
+  const re = new RegExp(`\\\\(begin|end)\\{${esc}\\}`, 'g')
+  re.lastIndex = from
+  let depth = 1
+  let m: RegExpExecArray | null
+  while ((m = re.exec(s))) {
+    if (m[1] === 'begin') depth++
+    else if (--depth === 0) return { bodyEnd: m.index, after: m.index + m[0].length }
+  }
+  return { bodyEnd: s.length, after: s.length }
+}
+
+/** Splits `s` at top level (outside braces and environments) on `sep`. */
+function splitTop(s: string, sep: RegExp): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let envDepth = 0
+  let last = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\') {
+      if (s.startsWith('\\begin{', i)) envDepth++
+      else if (s.startsWith('\\end{', i)) envDepth--
+      if (depth === 0 && envDepth === 0) {
+        sep.lastIndex = 0
+        const m = sep.exec(s.slice(i))
+        if (m && m.index === 0) {
+          parts.push(s.slice(last, i))
+          i += m[0].length - 1
+          last = i + 1
+          continue
+        }
+      }
+      i++
+      continue
+    }
+    if (c === '{') depth++
+    else if (c === '}') depth--
+    else if (depth === 0 && envDepth === 0 && sep.source === '&' && c === '&') {
+      parts.push(s.slice(last, i))
+      last = i + 1
+    }
+  }
+  parts.push(s.slice(last))
+  return parts
+}
+
+function stylesToMarks(st: Style): JSONContent['marks'] {
+  const marks: NonNullable<JSONContent['marks']> = []
+  if (st.bold) marks.push({ type: 'bold' })
+  if (st.italic) marks.push({ type: 'italic' })
+  if (st.underline) marks.push({ type: 'underline' })
+  if (st.strike) marks.push({ type: 'strike' })
+  if (st.code) marks.push({ type: 'code' })
+  if (st.link) marks.push({ type: 'link', attrs: { href: st.link } })
+  if (st.color || st.size) marks.push({ type: 'textStyle', attrs: { color: st.color ?? null, fontSize: st.size ?? null } })
+  return marks.length ? marks : undefined
+}
+
+class Parser {
+  blocks: JSONContent[] = []
+  inlineBuf: JSONContent[] = []
+  align: string | null = null
+  meta: { title?: string; author?: string; date?: string }
+
+  constructor(meta: Parser['meta']) {
+    this.meta = meta
+  }
+
+  flush() {
+    // trim whitespace at paragraph edges
+    const buf = this.inlineBuf
+    while (buf.length && buf[0].type === 'text' && !buf[0].text!.trim()) buf.shift()
+    while (buf.length && buf[buf.length - 1].type === 'text' && !buf[buf.length - 1].text!.trim()) buf.pop()
+    if (buf.length && buf[0].type === 'text') buf[0].text = buf[0].text!.replace(/^\s+/, '')
+    const lastT = buf[buf.length - 1]
+    if (lastT && lastT.type === 'text') lastT.text = lastT.text!.replace(/\s+$/, '')
+    if (buf.length) {
+      this.blocks.push({ type: 'paragraph', attrs: this.align ? { textAlign: this.align } : undefined, content: buf })
+    }
+    this.inlineBuf = []
+  }
+
+  pushBlock(b: JSONContent) {
+    this.flush()
+    this.blocks.push(b)
+  }
+
+  text(t: string, st: Style) {
+    if (!t) return
+    const marks = stylesToMarks(st)
+    const last = this.inlineBuf[this.inlineBuf.length - 1]
+    if (last && last.type === 'text' && JSON.stringify(last.marks) === JSON.stringify(marks)) last.text += t
+    else this.inlineBuf.push({ type: 'text', text: t, ...(marks ? { marks } : {}) })
+  }
+
+  /** Parses `src` into inline nodes only (used for command arguments). */
+  inline(src: string, st: Style): JSONContent[] {
+    const sub = new Parser(this.meta)
+    sub.parse(src, st, true)
+    const out = [...sub.blocks.flatMap((b) => b.content ?? []), ...sub.inlineBuf]
+    return out.filter((n) => n.type !== 'text' || n.text)
+  }
+
+  /** Inline nodes with surrounding whitespace removed (headings, cells…). */
+  inlineTrim(src: string, st: Style): JSONContent[] {
+    const out = this.inline(src, st)
+    if (out[0]?.type === 'text') out[0] = { ...out[0], text: out[0].text!.replace(/^\s+/, '') }
+    const l = out[out.length - 1]
+    if (l?.type === 'text') out[out.length - 1] = { ...l, text: l.text!.replace(/\s+$/, '') }
+    return out.filter((n) => n.type !== 'text' || n.text)
+  }
+
+  subBlocks(src: string, st: Style = {}, align: string | null = this.align): JSONContent[] {
+    const sub = new Parser(this.meta)
+    sub.align = align
+    sub.parse(src, st, false)
+    sub.flush()
+    return sub.blocks
+  }
+
+  parse(s: string, st0: Style, inlineOnly: boolean) {
+    let st: Style = { ...st0 }
+    let i = 0
+    const readArg = (): string => {
+      while (i < s.length && /\s/.test(s[i])) i++
+      if (s[i] === '{') {
+        const end = matchClose(s, i)
+        const arg = s.slice(i + 1, end)
+        i = end + 1
+        return arg
+      }
+      if (s[i] === '\\') {
+        const m = /^\\([a-zA-Z]+|.)/.exec(s.slice(i))!
+        i += m[0].length
+        return m[0]
+      }
+      return s[i++] ?? ''
+    }
+    const readOpt = (): string | null => {
+      let j = i
+      while (j < s.length && /[ \t]/.test(s[j])) j++
+      if (s[j] !== '[') return null
+      const end = matchClose(s, j, '[', ']')
+      i = end + 1
+      return s.slice(j + 1, end)
+    }
+    const star = () => {
+      if (s[i] === '*') {
+        i++
+        return true
+      }
+      return false
+    }
+
+    while (i < s.length) {
+      const c = s[i]
+      // paragraph break
+      if (c === '\n') {
+        const m = /^\n[ \t]*\n\s*/.exec(s.slice(i))
+        if (m) {
+          if (!inlineOnly) this.flush()
+          else this.text(' ', st)
+          i += m[0].length
+        } else {
+          this.text(' ', st)
+          i++
+        }
+        continue
+      }
+      if (c === '$') {
+        if (s[i + 1] === '$') {
+          const end = s.indexOf('$$', i + 2)
+          const tex = s.slice(i + 2, end < 0 ? s.length : end).trim()
+          i = end < 0 ? s.length : end + 2
+          if (inlineOnly) this.inlineBuf.push({ type: 'mathInline', attrs: { latex: tex } })
+          else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex } })
+        } else {
+          let j = i + 1
+          while (j < s.length && s[j] !== '$') j += s[j] === '\\' ? 2 : 1
+          this.inlineBuf.push({ type: 'mathInline', attrs: { latex: s.slice(i + 1, j).trim() } })
+          i = j + 1
+        }
+        continue
+      }
+      if (c === '{') {
+        const end = matchClose(s, i)
+        const inner = s.slice(i + 1, end)
+        i = end + 1
+        if (!inlineOnly && /\\includegraphics/.test(inner)) {
+          const align = /\\raggedright/.test(inner) ? 'left' : /\\raggedleft/.test(inner) ? 'right' : 'center'
+          this.flush()
+          for (const b of this.subBlocks(inner, st)) {
+            if (b.type === 'figure') b.attrs = { ...b.attrs, align }
+            this.blocks.push(b)
+          }
+          continue
+        }
+        // a group may contain size switches that only apply inside it
+        const nodes = this.inline(inner, st)
+        this.inlineBuf.push(...nodes)
+        continue
+      }
+      if (c === '}') {
+        i++
+        continue
+      }
+      if (c === '~') {
+        this.text('\u00a0', st)
+        i++
+        continue
+      }
+      if (c === '-' && s.startsWith('---', i)) {
+        this.text('—', st)
+        i += 3
+        continue
+      }
+      if (c === '-' && s.startsWith('--', i)) {
+        this.text('–', st)
+        i += 2
+        continue
+      }
+      if (c === '`' && s[i + 1] === '`') {
+        this.text('“', st)
+        i += 2
+        continue
+      }
+      if (c === "'" && s[i + 1] === "'") {
+        this.text('”', st)
+        i += 2
+        continue
+      }
+      if (c === '\\') {
+        const m = /^\\([a-zA-Z]+\*?|.)/s.exec(s.slice(i))
+        if (!m) {
+          i++
+          continue
+        }
+        let name = m[1]
+        i += m[0].length
+        if (name.endsWith('*') && !['section*', 'subsection*', 'subsubsection*', 'chapter*', 'vspace*', 'hspace*', 'paragraph*'].includes(name)) {
+          name = name.slice(0, -1)
+          i--
+        }
+        const bare = name.replace(/\*$/, '')
+        // TeX swallows the spaces after a control word
+        if (/^[a-zA-Z]/.test(name)) {
+          const sp = /^[ \t]*(\n(?![ \t]*\n))?[ \t]*/.exec(s.slice(i))
+          if (sp) i += sp[0].length
+        }
+
+        if (name === '\\') {
+          readOpt()
+          if (inlineOnly || this.inlineBuf.length) this.inlineBuf.push({ type: 'hardBreak' })
+          continue
+        }
+        if (name === '[') {
+          const end = s.indexOf('\\]', i)
+          const tex = s.slice(i, end < 0 ? s.length : end).trim()
+          i = end < 0 ? s.length : end + 2
+          if (inlineOnly) this.inlineBuf.push({ type: 'mathInline', attrs: { latex: tex } })
+          else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex } })
+          continue
+        }
+        if (name === '(') {
+          const end = s.indexOf('\\)', i)
+          this.inlineBuf.push({ type: 'mathInline', attrs: { latex: s.slice(i, end < 0 ? s.length : end).trim() } })
+          i = end < 0 ? s.length : end + 2
+          continue
+        }
+        if (name.length === 1 && !/[a-zA-Z]/.test(name)) {
+          // escaped specials and spacing commands
+          if ('&%$#_{}'.includes(name)) this.text(name, st)
+          else if (name === ' ' || name === ',' || name === ';' || name === ':') this.text(' ', st)
+          else if (name === '\n') this.text(' ', st)
+          else if ("'`^\"~=.".includes(name)) readArg() // accents: keep the base letter
+          continue
+        }
+        if (bare in HEADING_LEVEL && !inlineOnly) {
+          star()
+          readOpt()
+          const arg = readArg()
+          this.pushBlock({ type: 'heading', attrs: { level: HEADING_LEVEL[bare] }, content: this.inlineTrim(arg, {}) })
+          continue
+        }
+        if (name === 'title' || name === 'author' || name === 'date') {
+          readOpt()
+          this.meta[name] = readArg()
+          continue
+        }
+        if (name === 'maketitle' && !inlineOnly) {
+          if (this.meta.title) this.pushBlock({ type: 'title', content: this.inlineTrim(this.meta.title, {}) })
+          if (this.meta.author)
+            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center' }, content: this.inline(this.meta.author.replace(/\\and/g, ', '), { size: '1.2em' }) })
+          if (this.meta.date !== undefined && this.meta.date.trim() !== '')
+            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center' }, content: this.inline(this.meta.date, {}) })
+          else if (this.meta.date === undefined)
+            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center' }, content: [{ type: 'text', text: new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) }] })
+          continue
+        }
+        if (name === 'begin') {
+          const env = readArg().trim()
+          const { bodyEnd, after } = findEnvEnd(s, i, env)
+          const body = s.slice(i, bodyEnd)
+          i = after
+          this.env(env, body, st, inlineOnly)
+          continue
+        }
+        if (name === 'end') {
+          readArg()
+          continue
+        }
+        if ((name === 'newpage' || name === 'pagebreak' || name === 'clearpage' || name === 'cleardoublepage') && !inlineOnly) {
+          readOpt()
+          this.pushBlock({ type: 'pageBreak' })
+          continue
+        }
+        if (name === 'par') {
+          if (!inlineOnly) this.flush()
+          continue
+        }
+        if ((name === 'hrule' || name === 'rule') && !inlineOnly) {
+          if (name === 'rule') {
+            readOpt()
+            readArg()
+            readArg()
+          }
+          this.pushBlock({ type: 'horizontalRule' })
+          continue
+        }
+        if (name === 'includegraphics') {
+          const opt = readOpt()
+          const file = readArg()
+          const w = /width\s*=\s*([\d.]*)\s*\\(linewidth|textwidth|columnwidth)/.exec(opt ?? '')
+          const fig: JSONContent = { type: 'figure', attrs: { src: placeholderImage(file), name: file.split('/').pop(), width: w ? parseFloat(w[1] || '1') : 0.6 } }
+          if (inlineOnly) this.inlineBuf.push({ type: 'text', text: `[${file}]` })
+          else this.pushBlock(fig)
+          continue
+        }
+        const style = (patch: Style) => {
+          const nodes = this.inline(readArg(), { ...st, ...patch })
+          this.inlineBuf.push(...nodes)
+        }
+        switch (name) {
+          case 'textbf':
+          case 'mathbf':
+            style({ bold: true })
+            continue
+          case 'textit':
+          case 'emph':
+          case 'textsl':
+            style({ italic: true })
+            continue
+          case 'underline':
+          case 'uline':
+          case 'ul':
+            style({ underline: true })
+            continue
+          case 'sout':
+          case 'st':
+            style({ strike: true })
+            continue
+          case 'texttt':
+          case 'verb':
+            style({ code: true })
+            continue
+          case 'textrm':
+          case 'textnormal':
+          case 'textsf':
+          case 'textsc':
+          case 'textup':
+          case 'mbox':
+          case 'text':
+          case 'hbox':
+          case 'makebox':
+            readOpt()
+            style({})
+            continue
+          case 'textcolor': {
+            const model = readOpt()
+            const col = readArg().trim()
+            style({ color: model === 'HTML' ? `#${col}` : col })
+            continue
+          }
+          case 'href': {
+            const url = readArg()
+            style({ link: url.replace(/\\([%#])/g, '$1') })
+            continue
+          }
+          case 'url': {
+            const url = readArg()
+            this.text(url, { ...st, link: url })
+            continue
+          }
+          case 'footnote': {
+            const nodes = this.inline(readArg(), { ...st, size: '0.8em' })
+            this.text(' (', { ...st, size: '0.8em' })
+            this.inlineBuf.push(...nodes)
+            this.text(')', { ...st, size: '0.8em' })
+            continue
+          }
+          case 'ref':
+          case 'eqref':
+          case 'cite':
+          case 'pageref':
+            readOpt()
+            this.text(`[${readArg()}]`, st)
+            continue
+          case 'today':
+            this.text(new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }), st)
+            continue
+          case 'bfseries':
+            st = { ...st, bold: true }
+            continue
+          case 'itshape':
+          case 'em':
+          case 'slshape':
+            st = { ...st, italic: true }
+            continue
+          case 'item':
+            readOpt()
+            continue
+        }
+        const size = SIZES.find((x) => x.cmd === name)
+        if (size) {
+          st = { ...st, size: size.cmd === 'normalsize' ? undefined : `${size.em}em` }
+          continue
+        }
+        if (name in SYMBOLS) {
+          if (s[i] === '{' && s[i + 1] === '}') i += 2
+          this.text(SYMBOLS[name], st)
+          continue
+        }
+        if (IGNORE_WITH_ARG.has(name)) {
+          readOpt()
+          readArg()
+          if (name === 'setlength' || name === 'setcounter' || name === 'addtocounter' || name === 'newcommand' || name === 'renewcommand' || name === 'definecolor' || name === 'fontsize') {
+            readOpt()
+            readArg()
+            if (name === 'definecolor') readArg()
+          }
+          continue
+        }
+        if (IGNORE.has(name)) continue
+        // Unknown command: keep the text of a following {argument}, if any.
+        if (s[i] === '{') {
+          const nodes = this.inline(readArg(), st)
+          this.inlineBuf.push(...nodes)
+        }
+        continue
+      }
+      // plain text run
+      let j = i
+      while (j < s.length && !'\\${}~\n-`\''.includes(s[j])) j++
+      if (j === i) j = i + 1
+      this.text(s.slice(i, j).replace(/[ \t]+/g, ' '), st)
+      i = j
+    }
+  }
+
+  env(env: string, body: string, st: Style, inlineOnly: boolean) {
+    const base = env.replace(/\*$/, '')
+    if (MATH_ENVS.has(env)) {
+      let tex = body.replace(/\\label\{[^}]*\}/g, '').replace(/\\nonumber|\\notag/g, '').trim()
+      if (base === 'align' || base === 'eqnarray' || base === 'flalign' || base === 'alignat') tex = `\\begin{aligned}${tex}\\end{aligned}`
+      else if (base === 'gather') tex = `\\begin{gathered}${tex}\\end{gathered}`
+      else if (base === 'multline') tex = `\\begin{gathered}${tex}\\end{gathered}`
+      if (inlineOnly) this.inlineBuf.push({ type: 'mathInline', attrs: { latex: tex } })
+      else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex, numbered: !env.endsWith('*') && base !== 'displaymath' } })
+      return
+    }
+    if (inlineOnly) {
+      this.inlineBuf.push(...this.inline(body, st))
+      return
+    }
+    switch (base) {
+      case 'document':
+        this.flush()
+        this.parse(body, st, false)
+        this.flush()
+        return
+      case 'itemize':
+      case 'enumerate':
+      case 'description': {
+        const items = splitTop(body, /\\item(?![a-zA-Z])/g).slice(1)
+        const content = items.map((it) => {
+          let txt = it
+          const opt = /^\s*\[([^\]]*)\]/.exec(txt)
+          if (opt) txt = `\\textbf{${opt[1]}} ` + txt.slice(opt[0].length)
+          const blocks = this.subBlocks(txt, st, null)
+          return { type: 'listItem', content: blocks.length ? blocks : [{ type: 'paragraph' }] }
+        })
+        if (content.length) this.pushBlock({ type: base === 'enumerate' ? 'orderedList' : 'bulletList', content })
+        return
+      }
+      case 'center':
+      case 'flushright':
+      case 'flushleft': {
+        const align = base === 'center' ? 'center' : base === 'flushright' ? 'right' : 'left'
+        this.flush()
+        const blocks = this.subBlocks(body, st, align).map((b) =>
+          b.type === 'paragraph' || b.type === 'heading' ? { ...b, attrs: { ...(b.attrs ?? {}), textAlign: align } } : b,
+        )
+        // the exporter writes titles as centered \LARGE\bfseries paragraphs
+        for (const b of blocks) {
+          const only = b.content?.length === 1 ? b.content[0] : null
+          if (b.type === 'paragraph' && only?.type === 'text' && only.marks?.some((m) => m.type === 'bold') && only.marks?.some((m) => m.type === 'textStyle' && m.attrs?.fontSize === '1.728em')) {
+            b.type = 'title'
+            only.marks = undefined
+            if (align === 'center') b.attrs = {}
+          }
+        }
+        this.blocks.push(...blocks)
+        return
+      }
+      case 'quote':
+      case 'quotation':
+      case 'verse':
+      case 'abstract': {
+        const blocks = this.subBlocks(body, st, null)
+        if (base === 'abstract') this.pushBlock({ type: 'heading', attrs: { level: 3, textAlign: 'center' }, content: [{ type: 'text', text: 'Abstract' }] })
+        this.pushBlock({ type: 'blockquote', content: blocks.length ? blocks : [{ type: 'paragraph' }] })
+        return
+      }
+      case 'verbatim':
+      case 'lstlisting':
+      case 'minted': {
+        let code = body.replace(/^\s*\n/, '').replace(/\n\s*$/, '')
+        if (base === 'minted') code = code.replace(/^\{[^}]*\}\n?/, '')
+        this.pushBlock({ type: 'codeBlock', content: code ? [{ type: 'text', text: code }] : undefined })
+        return
+      }
+      case 'figure':
+      case 'table':
+      case 'wrapfigure': {
+        const blocks = this.subBlocks(body.replace(/^\s*\[[^\]]*\]/, ''), st, null)
+        const cap = /\\caption\{/.exec(body)
+        let caption = ''
+        if (cap) {
+          const start = cap.index + cap[0].length - 1
+          caption = body.slice(start + 1, matchClose(body, start)).replace(/\\label\{[^}]*\}/g, '').trim()
+        }
+        const fig = blocks.find((b) => b.type === 'figure')
+        if (fig && caption) fig.attrs = { ...fig.attrs, caption: caption.replace(/\\([&%$#_{}])/g, '$1') }
+        this.flush()
+        // drop the paragraph produced by \caption when it was attached to a figure
+        this.blocks.push(...(fig ? blocks.filter((b) => b.type !== 'paragraph') : blocks))
+        return
+      }
+      case 'tabular':
+      case 'tabularx':
+      case 'longtable':
+      case 'array': {
+        let b = body
+        if (base === 'tabularx') b = b.replace(/^\s*\{[^}]*\}/, '')
+        b = b.replace(/^\s*(\[[^\]]*\])?\s*\{/, '{')
+        if (b.trimStart().startsWith('{')) {
+          const start = b.indexOf('{')
+          b = b.slice(matchClose(b, start) + 1)
+        }
+        b = b.replace(/\\(hline|toprule|midrule|bottomrule)/g, '').replace(/\\cline\{[^}]*\}/g, '')
+        const rows = splitTop(b, /\\\\(\[[^\]]*\])?/g)
+          .map((r) => r.trim())
+          .filter((r) => r)
+        const cellRows = rows.map((r) => splitTop(r, /&/g))
+        if (!cellRows.length) return
+        const content = cellRows.map((cells, ri) => ({
+          type: 'tableRow',
+          content: cells.map((cell) => {
+            let txt = cell.trim()
+            const mc = /^\\multicolumn\{(\d+)\}\{[^}]*\}\{([\s\S]*)\}$/.exec(txt)
+            let colspan = 1
+            if (mc) {
+              colspan = parseInt(mc[1])
+              txt = mc[2]
+            }
+            const inl = this.inlineTrim(txt, st)
+            const allBold = ri === 0 && inl.length > 0 && inl.every((n) => n.marks?.some((m) => m.type === 'bold'))
+            if (allBold) inl.forEach((n) => (n.marks = n.marks?.filter((m) => m.type !== 'bold')))
+            return {
+              type: allBold ? 'tableHeader' : 'tableCell',
+              attrs: { colspan, rowspan: 1 },
+              content: [{ type: 'paragraph', content: inl.filter((n) => n.type !== 'text' || n.text) }],
+            }
+          }),
+        }))
+        this.pushBlock({ type: 'table', content })
+        return
+      }
+      default:
+        this.flush()
+        this.blocks.push(...this.subBlocks(body, st))
+    }
+  }
+}
+
+let imageFiles: Record<string, string> = {}
+
+function placeholderImage(name: string): string {
+  const key = name.replace(/^\.\//, '')
+  const hit =
+    imageFiles[key] ??
+    Object.entries(imageFiles).find(([k]) => k === key || k.endsWith('/' + key) || k.replace(/\.[^.]+$/, '') === key || k.replace(/\.[^.]+$/, '').endsWith('/' + key))?.[1]
+  if (hit) return hit
+  const label = name.replace(/[<&>"]/g, '')
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240"><rect width="100%" height="100%" fill="#eef0f4" stroke="#b8bfcc" stroke-dasharray="6 4"/><text x="50%" y="50%" font-family="sans-serif" font-size="16" fill="#68718a" text-anchor="middle">${label} — drop the image file here</text></svg>`
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+}
+
+export interface ImportResult {
+  doc: JSONContent
+  settings: Partial<DocSettings>
+  title?: string
+}
+
+export function fromLatex(source: string, images: Record<string, string> = {}): ImportResult {
+  imageFiles = images
+  const src = stripComments(source.replace(/\r\n?/g, '\n'))
+  const settings: Partial<DocSettings> = {}
+  const cls = /\\documentclass(?:\[([^\]]*)\])?\{([^}]*)\}/.exec(src)
+  if (cls) {
+    const opts = cls[1] ?? ''
+    const size = /(10|11|12)pt/.exec(opts)
+    if (size) settings.fontSize = Number(size[1]) as 10 | 11 | 12
+    if (/a4paper/.test(opts)) settings.paper = 'a4'
+    else if (/letterpaper/.test(opts)) settings.paper = 'letter'
+    settings.docClass = cls[2] === 'report' || cls[2] === 'book' ? 'report' : 'article'
+  }
+  if (/\\setcounter\{secnumdepth\}\{0\}/.test(src)) settings.numberSections = false
+
+  const begin = src.indexOf('\\begin{document}')
+  const end = src.lastIndexOf('\\end{document}')
+  const preamble = begin >= 0 ? src.slice(0, begin) : ''
+  const body = begin >= 0 ? src.slice(begin + '\\begin{document}'.length, end >= 0 ? end : undefined) : src
+
+  const meta: Parser['meta'] = {}
+  const grab = (cmd: 'title' | 'author' | 'date') => {
+    const m = new RegExp(`\\\\${cmd}\\s*\\{`).exec(preamble)
+    if (m) {
+      const start = m.index + m[0].length - 1
+      meta[cmd] = preamble.slice(start + 1, matchClose(preamble, start))
+    }
+  }
+  grab('title')
+  grab('author')
+  grab('date')
+
+  const p = new Parser(meta)
+  p.parse(body, {}, false)
+  p.flush()
+  const content = p.blocks.length ? p.blocks : [{ type: 'paragraph' }]
+  const firstLine = /^%\s*(.+?)\s+—\s+created with Visual LaTeX/m.exec(source)?.[1]
+  const title = firstLine ?? meta.title?.replace(/\\[a-zA-Z]+|[{}]/g, '').trim()
+  return { doc: { type: 'doc', content }, settings, title }
+}

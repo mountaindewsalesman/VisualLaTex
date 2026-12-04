@@ -1,0 +1,42 @@
+{
+  "name": "visual-latex",
+  "version": "1.0.0",
+  "description": "A WYSIWYG, real-time visual LaTeX editor",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mountaindewsalesman/VisualLaTex.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/mountaindewsalesman/VisualLaTex/issues"
+  },
+  "homepage": "https://github.com/mountaindewsalesman/VisualLaTex#readme",
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@tiptap/core": "^3.35.1",
+    "@tiptap/extension-bubble-menu": "^3.35.1",
+    "@tiptap/extension-table": "^3.35.1",
+    "@tiptap/extension-text-align": "^3.35.1",
+    "@tiptap/extension-text-style": "^3.35.1",
+    "@tiptap/extensions": "^3.35.1",
+    "@tiptap/pm": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
+    "@tiptap/suggestion": "^3.35.1",
+    "fflate": "^0.8.3",
+    "idb-keyval": "^6.3.0",
+    "mathlive": "^0.111.4"
+  },
+  "private": true,
+  "type": "module"
+}
