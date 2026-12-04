@@ -127,6 +127,8 @@ imageInput.accept = 'image/*'
 imageInput.multiple = true
 const pickImage = () => imageInput.click()
 
+/** \\today as LaTeX prints it: "December 4, 2026" */
+const todayString = () => new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
 const escapeHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const pagination = createPagination({
   container: pagesEl,
@@ -135,7 +137,13 @@ const pagination = createPagination({
   notes: (node, counter) => {
     const out: Note[] = []
     if (node.type.name === 'paragraph' && node.attrs.role === 'date' && dateAsFootnote()) {
-      const text = node.textContent.trim()
+      let text = ''
+      node.descendants((n) => {
+        if (n.isText) text += n.text
+        else if (n.type.name === 'rawInline' && /^\\today\b/.test(n.attrs.latex)) text += todayString()
+        return true
+      })
+      text = text.trim()
       if (text) out.push({ html: `<i>Date</i>: ${escapeHtml(text)}.`, num: null, h: 0 })
     }
     node.descendants((n) => {

@@ -134,3 +134,9 @@ describe('parity with pdflatex on other documents', () => {
     expect(tex.indexOf('\\begin{abstract}')).toBeLessThan(tex.indexOf('\\maketitle'))
   })
 })
+
+describe('\\vspace units', () => {
+  it('reads px as pdfTeX does (1px = 1bp)', () => {
+    expect(parseLength('20px', 16).px).toBeCloseTo((20 * 96) / 72, 3)
+  })
+})

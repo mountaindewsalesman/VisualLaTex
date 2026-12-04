@@ -258,7 +258,7 @@ export function bodyCss(preamble: string): string {
     `${S} p { margin: 0 0 ${skip.includes('baselineskip') ? `${Math.round((parseLength(skip, 1).px / 1.2) * lh * 1000) / 1000}em` : toCss(skip)}; text-indent: ${toCss(indent)}; min-height: ${lh}em; }`,
     // LaTeX does not indent after headings and displays, in list items, centred text or at theorem heads
     // (amsart indents after headings too)
-    `${S} :is(${amsClass ? '' : 'h1, h2, h3, '}.doc-title, .vspace) + p, ${S} p[data-cont], ${S} li p, ${S} p[style*="center"], ${S} p[style*="right"], ${S} .env-body > p:first-child, ${S} p:has(> .raw-thm:first-child), ${S} p:has(> img.ProseMirror-separator:first-child + .raw-thm) { text-indent: 0; }`,
+    `${S} :is(${amsClass ? '' : 'h1, h2, h3, '}.doc-title) + p, ${S} p[data-cont], ${S} li p, ${S} p[style*="center"], ${S} p[style*="right"], ${S} .env-body > p:first-child, ${S} p:has(> .raw-thm:first-child), ${S} p:has(> img.ProseMirror-separator:first-child + .raw-thm) { text-indent: 0; }`,
     `${S} .math-display { margin: ${ams ? '0.45em' : '0.6em'} 0; padding-top: 0; padding-bottom: 0; }`,
     `${S} .math-display.short-above { margin-top: ${ams ? '-0.25em' : '-0.24em'}; }`,
     `${S} ul, ${S} ol { padding-left: ${ams ? '3.1em' : '2.5em'}; margin: ${ams ? '0.4em 0' : '0.6em 0'}; }`,
@@ -284,7 +284,10 @@ export function bodyCss(preamble: string): string {
     r.push(`${S} .env-block[data-env="abstract"] > .env-body > p { text-indent: 0; }`)
     r.push(`${S} .doc-title { margin: calc(42pt - 1em) 0 0; line-height: 1.2; }`)
     r.push(`${S} p[data-role="author"] { margin-top: 20.5pt; margin-bottom: 0; font-size: ${size >= 12 ? '0.833em' : size === 11 ? '0.818em' : '0.8em'}; }`)
-    r.push(`${S} p[data-role="author"] + p, ${S} p[data-role="date"] + p { margin-top: 2.6em !important; }`)
+    // the first baseline is a fixed ~36.5pt below the authors' whatever the size, so the gap shrinks as the font grows
+    r.push(`${S} p[data-role="author"] + p, ${S} p[data-role="date"] + p { margin-top: calc(42pt - 1.6em) !important; }`)
+    // page numbers in \\footnotesize, a 5pc footnote rule
+    r.push(`#pages .page-number { font-size: var(--fn-size); } #pages { --fn-rule: 5pc; } #pages .footnotes { margin-bottom: -2.5pt; }`)
     r.push(`${S} p[data-role="date"] { display: none; }`)
   }
   return r.join('\n')

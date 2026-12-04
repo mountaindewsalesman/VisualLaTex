@@ -248,6 +248,8 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 /* footnotes at the bottom of each sheet (\footnote, amsart's date) */
 .footnotes { position: absolute; font-size: var(--fn-size, 0.833em); line-height: var(--fn-lh, 1.2); letter-spacing: var(--fn-ls, 0); text-align: justify; padding-top: var(--fn-skip, 1.1em); }
 .footnotes::before { content: ''; position: absolute; top: calc(var(--fn-skip, 1.1em) - 0.45em); left: 0; width: var(--fn-rule, 40%); border-top: 0.4pt solid currentColor; }
+/* the paragraph indent is inherited by inline-block children (inline math, theorem heads); only the paragraph itself is indented */
+.ProseMirror :is(p, h1, h2, h3) * { text-indent: 0; }
 .footnotes .fn { text-indent: var(--fn-indent, 1em); }
 .footnotes .fn + .fn { margin-top: 0.1em; }
 .footnotes .fn sup { font-size: 0.7em; margin-right: 0.1em; }

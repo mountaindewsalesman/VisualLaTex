@@ -16,8 +16,8 @@ declare module '@tiptap/core' {
 /** Fixed amounts of the named skips, as LaTeX gives them (without stretch). */
 const NAMED: Record<string, string> = { bigskip: '12pt', medskip: '6pt', smallskip: '3pt' }
 
-/** Pixels per unit (CSS px at 96 dpi); em/ex resolved against the font size. */
-const PX: Record<string, number> = { pt: 96 / 72.27, bp: 96 / 72, mm: 96 / 25.4, cm: 96 / 2.54, in: 96, pc: (12 * 96) / 72.27, px: 1, dd: (1238 / 1157) * (96 / 72.27), cc: 12 * (1238 / 1157) * (96 / 72.27), sp: 96 / 72.27 / 65536 }
+/** Pixels per unit (CSS px at 96 dpi); em/ex resolved against the font size. pdfTeX's px is \\pdfpxdimen, 1bp by default. */
+const PX: Record<string, number> = { pt: 96 / 72.27, bp: 96 / 72, mm: 96 / 25.4, cm: 96 / 2.54, in: 96, pc: (12 * 96) / 72.27, px: 96 / 72, dd: (1238 / 1157) * (96 / 72.27), cc: 12 * (1238 / 1157) * (96 / 72.27), sp: 96 / 72.27 / 65536 }
 /** Lengths that are font-relative (in em). */
 const LENGTHS_EM: Record<string, number> = { baselineskip: 1.2, normalbaselineskip: 1.2, parskip: 0, bigskipamount: 1, medskipamount: 0.5, smallskipamount: 0.25, topsep: 0.67, itemsep: 0.33, parindent: 1.5, fill: 0, stretch: 0 }
 /** Lengths that are page-relative (fraction of the text height). */
