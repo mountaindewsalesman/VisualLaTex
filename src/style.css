@@ -344,6 +344,12 @@ math-field::part(container) { min-height: 0; }
   font: 12px var(--ui); color: var(--muted); cursor: pointer; opacity: 0; transition: opacity 0.12s;
 }
 .math-display:hover .eq-num-toggle, .math-display.editing .eq-num-toggle { opacity: 1; }
+.eq-grip {
+  position: absolute; left: -30px; top: 50%; transform: translateY(-50%); width: 18px; height: 24px;
+  display: grid; place-items: center; font: 14px var(--ui); color: #9aa1b1; cursor: grab; opacity: 0; transition: opacity 0.12s;
+}
+.math-display:hover .eq-grip { opacity: 1; }
+.eq-grip:hover { color: var(--accent); background: rgba(47, 91, 211, 0.08); }
 .math-display.numbered .eq-num-toggle { color: var(--accent); border-color: #c9d6f8; }
 .ML__popover, .ML__keyboard { font-family: var(--ui); }
 
@@ -594,7 +600,7 @@ body.files-open #files-panel { display: flex; }
 /* ----------------------------------------------------------------- print */
 @media print {
   body { display: block; overflow: visible; background: #fff; height: auto; }
-  .topbar, .toolbar, .drawer, .scrim, .modal, .toast, .slash-menu, .eq-num-toggle, .figure-tools, .resize-handle, #files-panel, .ctx-menu { display: none !important; }
+  .topbar, .toolbar, .drawer, .scrim, .modal, .toast, .slash-menu, .eq-num-toggle, .eq-grip, .figure-tools, .resize-handle, #files-panel, .ctx-menu { display: none !important; }
   .workspace { display: block; }
   .include-block { border: 0; background: none; padding: 0; color: #888; }
   .include-head button { display: none; }

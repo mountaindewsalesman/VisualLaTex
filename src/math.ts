@@ -155,6 +155,38 @@ const AUTO_CLOSE: Record<string, string> = {
   '\\{': '\\}',
 }
 
+/**
+ * MathLive shows an auto-inserted closing bracket in grey until it is typed.
+ * Once the caret has left the bracket pair (or the equation), treat it as
+ * typed so it turns solid.
+ */
+function settleFences(mf: MathfieldElement, all: boolean) {
+  const model = (mf as any)._mathfield?.model
+  if (!model?.root) return
+  const inside = new Set<unknown>()
+  if (!all) {
+    let a = model.at(model.position)?.parent
+    while (a) {
+      inside.add(a)
+      a = a.parent
+    }
+  }
+  let changed = false
+  const walk = (atom: any) => {
+    for (const c of atom.children ?? []) {
+      if (c.type === 'leftright' && c.rightDelim === '?' && !inside.has(c)) {
+        c.rightDelim = c.matchingRightDelim()
+        c.isDirty = true
+        changed = true
+      }
+      walk(c)
+    }
+  }
+  walk(model.root)
+  // re-render without reparsing (setting an option schedules a redraw)
+  if (changed) mf.minFontScale = mf.minFontScale
+}
+
 function suggestionsOpen() {
   return !!document.getElementById('mathlive-suggestion-popover')?.classList.contains('is-visible')
 }
@@ -192,6 +224,25 @@ function makeMathView(display: boolean) {
         editor.view.dispatch(editor.state.tr.setNodeAttribute(pos, 'numbered', !current.attrs.numbered))
       })
       dom.append(numBtn)
+
+      const grip = document.createElement('span')
+      grip.className = 'eq-grip'
+      grip.title = 'Drag to move the equation'
+      grip.textContent = '⠿'
+      grip.addEventListener('mousedown', () => {
+        const pos = getPos()
+        if (typeof pos !== 'number') return
+        dom.draggable = true
+        editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)))
+        const reset = () => {
+          dom.draggable = false
+          document.removeEventListener('mouseup', reset)
+          dom.removeEventListener('dragend', reset)
+        }
+        document.addEventListener('mouseup', reset)
+        dom.addEventListener('dragend', reset)
+      })
+      dom.append(grip)
     }
 
     const view = () => editor.view
@@ -351,8 +402,15 @@ function makeMathView(display: boolean) {
       { capture: true },
     )
 
+    // check after the keystroke has finished (the caret moves into a new pair after it is created)
+    let settleRaf = 0
+    mf.addEventListener('selection-change', () => {
+      cancelAnimationFrame(settleRaf)
+      settleRaf = requestAnimationFrame(() => settleFences(mf, !mf.hasFocus()))
+    })
     mf.addEventListener('focus', () => dom.classList.add('editing'))
     mf.addEventListener('blur', () => {
+      settleFences(mf, true)
       dom.classList.remove('editing')
       // Throw away equations that were created and abandoned empty.
       setTimeout(() => {
@@ -444,7 +502,10 @@ export const MathDisplay = Node.create({
   group: 'block',
   atom: true,
   selectable: true,
-  draggable: true,
+  // not draggable as a whole: Chrome would start a drag instead of letting
+  // clicks and drags place the caret / select inside the equation. The grip
+  // handle on the left makes it draggable on demand.
+  draggable: false,
   addAttributes() {
     return { latex: { default: '' }, numbered: { default: false } }
   },
