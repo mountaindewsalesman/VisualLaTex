@@ -11,6 +11,11 @@ A web-based, real-time **visual LaTeX editor**. There is no split screen between
 - **LaTeX in and out.** Download `.tex`, a `.zip` with `main.tex` plus `images/`, or a native `.vlx` file, print or save as PDF, or open the document in Overleaf. You can open `.tex`, `.zip` and `.vlx` files (or drop them on the page). The **LaTeX source** view shows the generated code and lets you edit it and apply the changes.
 - **Local documents.** Every document autosaves to the browser's IndexedDB. Use the document list (top-left menu) to switch, create or delete documents. Nothing leaves your machine unless you download or export it.
 
+## Use it
+
+Visual LaTeX runs entirely in your browser: there is no server, and documents are stored in the browser itself.
+It deploys as a static site to GitHub Pages: under **Settings → Pages**, set **Source** to **GitHub Actions**. Every push then builds, tests and publishes it to `https://<user>.github.io/<repo>/`.
+
 ## Development
 
 ```bash
