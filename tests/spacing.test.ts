@@ -116,3 +116,21 @@ and so on.
     expect(out).toMatch(/\\]\nand so on\./)
   })
 })
+
+describe('parity with pdflatex on other documents', () => {
+  it('takes 10pt when the class gives no size', () => {
+    expect(fromLatex('\\documentclass{article}\\begin{document}x\\end{document}').settings.fontSize).toBe(10)
+  })
+  it('keeps \\and between authors', () => {
+    const r = fromLatex('\\documentclass{article}\\title{T}\\author{A \\and B}\\begin{document}\\maketitle\nx\\end{document}')
+    expect(toLatexBody(r.doc as any, r.settings as any).tex).toContain('\\author{A \\and B}')
+  })
+  it("sets amsart's abstract after the title and writes it back before \\maketitle", () => {
+    const src = '\\documentclass{amsart}\\title{T}\\begin{document}\\begin{abstract}\nAbs.\n\\end{abstract}\n\\maketitle\nBody.\\end{document}'
+    const r = fromLatex(src)
+    const types = r.doc.content!.map((b: any) => b.type + (b.attrs?.env ? ':' + b.attrs.env : ''))
+    expect(types.indexOf('title')).toBeLessThan(types.indexOf('envBlock:abstract'))
+    const tex = toLatexBody(r.doc as any, r.settings as any).tex
+    expect(tex.indexOf('\\begin{abstract}')).toBeLessThan(tex.indexOf('\\maketitle'))
+  })
+})

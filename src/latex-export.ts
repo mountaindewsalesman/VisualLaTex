@@ -324,9 +324,11 @@ function blocks(nodes: JSONContent[] | undefined, ctx: Ctx, settings: DocSetting
       const lines = [`\\title{${inline(t.content, ctx)}}`]
       while (i < nodes.length && nodes[i].type === 'paragraph' && (nodes[i].attrs?.role === 'author' || nodes[i].attrs?.role === 'date')) {
         const p = nodes[i++]
-        lines.push(`\\${p.attrs!.role}{${inline(p.content, ctx)}}`)
+        lines.push(`\\${p.attrs!.role}{${inline(p.content, ctx).replace(/\s*\u2003\u2003\s*/g, ' \\and ')}}`)
       }
       if (t.attrs?.nodate && !lines.some((l) => l.startsWith('\\date'))) lines.push('\\date{}')
+      // amsart's abstract goes back before \maketitle, where it was written
+      if (nodes[i]?.type === 'envBlock' && nodes[i].attrs?.env === 'abstract' && nodes[i].attrs?.beforeTitle) lines.push(block(nodes[i++], ctx, settings))
       lines.push('\\maketitle')
       out.push(lines.join('\n'))
       continue

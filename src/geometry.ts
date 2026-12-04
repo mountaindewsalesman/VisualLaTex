@@ -97,6 +97,16 @@ export function marginsFromPreamble(preamble: string, paper: { width: number; he
   // class defaults (size10/11/12.clo and amsart), centred on the paper
   const size = fontSize >= 12 ? 12 : fontSize === 11 ? 11 : 10
   const ams = /^ams(art|proc|book)$/.test(cls[2].trim())
+  if (ams) {
+    // amsart.cls: \\textwidth 30pc, \\textheight 50.5pc (54.5pc on A4) less \\headheight 8pt and
+    // \\headsep 14pt, the whole block centred vertically (\\calclayout)
+    const a4 = paper.height > 1060
+    const block = (a4 ? 54.5 : 50.5) * 12 * PT
+    const tm = Math.max(36 * PT, (paper.height - block) / 2)
+    const top = tm + 22 * PT
+    const left = Math.max(0.5 * IN, (paper.width - 30 * 12 * PT) / 2)
+    return { top, bottom: paper.height - top - (block - 22 * PT), left, right: left, footskip: 12 * PT }
+  }
   const textWidth = (ams ? (size === 12 ? 390 : 360) : size === 12 ? 390 : size === 11 ? 360 : 345) * PT
   const baselineskip = { 10: 12, 11: 13.6, 12: 14.5 }[size]
   const topskip = size

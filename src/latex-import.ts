@@ -183,7 +183,16 @@ class Parser {
   align: string | null = null
   /** text that follows a display or list without a blank line continues the paragraph (no indent) */
   cont = false
-  meta: { title?: string; author?: string; date?: string }
+  meta: {
+    title?: string
+    author?: string
+    date?: string
+    /** amsart and friends set the abstract after the title, wherever it is written */
+    ams?: boolean
+    titled?: boolean
+    /** an abstract met before \\maketitle in an ams class, moved after the title there */
+    abstract?: JSONContent
+  }
 
   constructor(meta: Parser['meta']) {
     this.meta = meta
@@ -530,11 +539,18 @@ class Parser {
           const noDate = this.meta.date !== undefined && this.meta.date.trim() === ''
           this.pushBlock({ type: 'title', attrs: { maketitle: true, ...(noDate ? { nodate: true } : {}) }, content: this.inlineTrim(this.meta.title ?? '', {}) })
           if (this.meta.author)
-            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'author' }, content: this.inline(this.meta.author.replace(/\\and\b/g, ', '), {}) })
+            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'author' }, content: this.inline(this.meta.author.replace(/\s*\\and\b\s*/g, ' \\qquad '), {}) })
           if (this.meta.date !== undefined && this.meta.date.trim() !== '')
             this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'date' }, content: this.inline(this.meta.date, {}) })
           else if (this.meta.date === undefined)
             this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'date' }, content: [{ type: 'rawInline', attrs: { latex: '\\today' } }] })
+          const abs = this.meta.abstract
+          if (abs && this.blocks.includes(abs)) {
+            this.blocks.splice(this.blocks.indexOf(abs), 1)
+            this.blocks.push({ ...abs, attrs: { ...abs.attrs, beforeTitle: true } })
+          }
+          this.meta.abstract = undefined
+          this.meta.titled = true
           continue
         }
         if (name === 'begin') {
@@ -543,7 +559,10 @@ class Parser {
           const body = s.slice(i, bodyEnd)
           i = after
           this.env(env, body, st, inlineOnly, s.slice(start, after))
-          if (!inlineOnly && !/^(document|center|flushleft|flushright|minipage|multicols)$/.test(env)) this.cont = true
+          // text right after the environment continues the paragraph (no indent), except after
+          // amsthm's theorems and proofs, which end with \\@endpefalse
+          const thm = amsthm && (theoremCmds.has(env.replace(/\*$/, '')) || /^proof\*?$/.test(env))
+          if (!inlineOnly && !thm && !/^(document|center|flushleft|flushright|minipage|multicols)$/.test(env)) this.cont = true
           continue
         }
         if (name === 'end') {
@@ -864,7 +883,9 @@ class Parser {
         // any other environment (theorems, proofs, boxes from packages…) stays an editable block
         const args = /^(?:\[[^\]]*\]|\{[^{}]*\})*/.exec(body)![0]
         const blocks = this.subBlocks(body.slice(args.length), st, null)
-        this.blocks.push({ type: 'envBlock', attrs: { env, args }, content: blocks.length ? blocks : [{ type: 'paragraph' }] })
+        const block = { type: 'envBlock', attrs: { env, args }, content: blocks.length ? blocks : [{ type: 'paragraph' }] }
+        this.blocks.push(block)
+        if (env === 'abstract' && this.meta.ams && !this.meta.titled) this.meta.abstract = block
       }
     }
   }
@@ -876,6 +897,7 @@ let resolveImage: Resolver = () => null
 /** text-mode macros from the preamble (\newcommand…): kept verbatim when used */
 let macroNames = new Set<string>()
 let theoremCmds = new Set<string>()
+let amsthm = false
 let macroArity = new Map<string, number>()
 let resolveInput: (name: string) => string = (n) => (/\.[a-z]+$/i.test(n) ? n : `${n}.tex`)
 
@@ -935,7 +957,8 @@ export function fromLatex(source: string, opts: ImportOptions = {}): ImportResul
   if (cls) {
     const opts = cls[1] ?? ''
     const size = /(10|11|12)pt/.exec(opts)
-    if (size) settings.fontSize = Number(size[1]) as 10 | 11 | 12
+    // the classes default to 10pt when no size is given
+    settings.fontSize = (size ? Number(size[1]) : 10) as 10 | 11 | 12
     if (/a4paper/.test(opts)) settings.paper = 'a4'
     else if (/letterpaper/.test(opts)) settings.paper = 'letter'
     settings.docClass = cls[2] === 'report' || cls[2] === 'book' ? 'report' : 'article'
@@ -951,6 +974,7 @@ export function fromLatex(source: string, opts: ImportOptions = {}): ImportResul
   macroNames = new Set()
   macroArity = new Map()
   theoremCmds = new Set(Object.keys(parseTheorems(`${opts.mainPreamble ?? ''}\n${head}`)))
+  amsthm = /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bamsthm\b|\\documentclass\s*(\[[^\]]*\])?\s*\{ams(art|proc|book)\}/.test(`${opts.mainPreamble ?? ''}\n${head}`)
   for (const pre of [opts.mainPreamble ?? '', head]) {
     for (const m of stripComments(pre).matchAll(/\\(?:re)?newcommand\*?\s*\{?\\([a-zA-Z]+)\}?\s*(?:\[(\d)\])?/g)) {
       macroNames.add(m[1])
@@ -962,7 +986,7 @@ export function fromLatex(source: string, opts: ImportOptions = {}): ImportResul
     }
   }
 
-  const meta: Parser['meta'] = {}
+  const meta: Parser['meta'] = { ams: /^ams(art|proc|book)$/.test(cls?.[2]?.trim() ?? '') }
   const grab = (cmd: 'title' | 'author' | 'date') => {
     const m = new RegExp(`\\\\${cmd}\\s*\\{`).exec(head)
     if (m) {

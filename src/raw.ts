@@ -23,7 +23,16 @@ export const EnvBlock = Node.create({
   content: 'block+',
   defining: true,
   addAttributes() {
-    return { env: { default: 'theorem' }, args: { default: '' } }
+    return {
+      env: { default: 'theorem' },
+      args: { default: '' },
+      /** amsart's abstract, written before \\maketitle but set after the title */
+      beforeTitle: {
+        default: false,
+        parseHTML: (el: HTMLElement) => el.hasAttribute('data-before-title'),
+        renderHTML: (a: Record<string, unknown>) => (a.beforeTitle ? { 'data-before-title': '' } : {}),
+      },
+    }
   },
   parseHTML() {
     return [{ tag: 'div[data-env]', getAttrs: (el) => ({ env: (el as HTMLElement).dataset.env, args: (el as HTMLElement).dataset.args ?? '' }) }]

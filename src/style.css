@@ -246,7 +246,7 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .pgap > span { display: inline-block; width: 100%; vertical-align: top; }
 #pages.measuring .pgap { display: none; }
 /* footnotes at the bottom of each sheet (\footnote, amsart's date) */
-.footnotes { position: absolute; font-size: var(--fn-size, 0.833em); line-height: 1.2; text-align: justify; padding-top: var(--fn-skip, 1.1em); }
+.footnotes { position: absolute; font-size: var(--fn-size, 0.833em); line-height: var(--fn-lh, 1.2); letter-spacing: var(--fn-ls, 0); text-align: justify; padding-top: var(--fn-skip, 1.1em); }
 .footnotes::before { content: ''; position: absolute; top: calc(var(--fn-skip, 1.1em) - 0.45em); left: 0; width: var(--fn-rule, 40%); border-top: 0.4pt solid currentColor; }
 .footnotes .fn { text-indent: var(--fn-indent, 1em); }
 .footnotes .fn + .fn { margin-top: 0.1em; }
@@ -266,14 +266,14 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .ProseMirror h1 { font-size: 1.44em; margin: 1.05em 0 0.55em; }
 .ProseMirror h2 { font-size: 1.2em; margin: 0.95em 0 0.45em; }
 .ProseMirror h3 { font-size: 1em; margin: 0.85em 0 0.4em; }
-.numbered-sections .ProseMirror h1 { counter-increment: sec; counter-reset: subsec subsubsec; }
-.numbered-sections .ProseMirror h2 { counter-increment: subsec; counter-reset: subsubsec; }
+.numbered-sections .ProseMirror h1 { counter-increment: sec; counter-set: subsec 0 subsubsec 0; }
+.numbered-sections .ProseMirror h2 { counter-increment: subsec; counter-set: subsubsec 0; }
 .numbered-sections .ProseMirror h3 { counter-increment: subsubsec; }
 .numbered-sections .ProseMirror h1::before { content: counter(sec); margin-right: 1em; }
 .numbered-sections .ProseMirror h2::before { content: counter(sec) '.' counter(subsec); margin-right: 1em; }
 .numbered-sections .ProseMirror h3::before { content: counter(sec) '.' counter(subsec) '.' counter(subsubsec); margin-right: 1em; }
 /* \section*{…} and friends are unnumbered */
-.numbered-sections .ProseMirror :is(h1, h2, h3)[data-star] { counter-increment: none; counter-reset: none; }
+.numbered-sections .ProseMirror :is(h1, h2, h3)[data-star] { counter-increment: none; counter-set: none; }
 .tc-upper { text-transform: uppercase; }
 .tc-lower { text-transform: lowercase; }
 .tc-sc { font-variant: small-caps; }
@@ -743,4 +743,5 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
   #pages:not(.measuring) .ProseMirror > .pb { break-before: page; margin-top: var(--margin) !important; }
   .ProseMirror > * { break-inside: avoid; }
   .ProseMirror > p:has(.pgap) { break-inside: auto; orphans: 1; widows: 1; }
+  .pgap > span + span { height: var(--print-h) !important; }
 }

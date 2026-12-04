@@ -81,6 +81,8 @@ interface Break {
   /** a break inside a paragraph: space before the line at pos, split at the paper edge */
   gap?: number
   fill?: number
+  /** the next sheet's top margin: in print, the height of the piece pushed onto that sheet */
+  top?: number
 }
 
 export interface Note {
@@ -138,8 +140,9 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number
     if (mid(units[m]) < clientTop) lo = m + 1
     else hi = m
   }
-  // skip spaces that wrapped onto the end of the previous line
-  while (lo < units.length && !units[lo].atom && /\s/.test(units[lo].node.textContent![units[lo].off]) && mid(units[lo]) < clientTop + 4) lo++
+  // a line never starts with the space it broke at: the break goes after it, or the space
+  // would print at the start of the next page's first line and push it down
+  while (lo < units.length && !units[lo].atom && /\s/.test(units[lo].node.textContent![units[lo].off])) lo++
   const u = units[lo]
   if (!u) return -1
   try {
@@ -197,15 +200,42 @@ function measureNotes(notes: Note[], width: number): number {
 }
 
 /** the space inside a paragraph that carries its remaining lines to the next page */
-function pageGap(gap: number, fill: number) {
+/**
+ * TeX puts less space above a display when the line before it ends short of
+ * where the formula starts (\\abovedisplayshortskip); mark those displays.
+ */
+function markShortDisplays(container: HTMLElement) {
+  for (const d of container.querySelectorAll<HTMLElement>('.ProseMirror > .math-display')) {
+    const prev = d.previousElementSibling
+    const mf = d.querySelector('math-field')
+    let short = false
+    if (prev?.tagName === 'P' && mf && prev.textContent?.trim()) {
+      const r = document.createRange()
+      r.selectNodeContents(prev)
+      const rects = r.getClientRects()
+      const last = rects[rects.length - 1]
+      const em = parseFloat(getComputedStyle(prev).fontSize) || 16
+      if (last) short = last.right + 2 * em < mf.getBoundingClientRect().left
+    }
+    d.classList.toggle('short-above', short)
+  }
+}
+
+function pageGap(gap: number, fill: number, top: number) {
   const wrap = document.createElement('span')
   wrap.className = 'pgap'
   wrap.contentEditable = 'false'
   // two pieces so printing breaks the page between them rather than pushing both over
+  // The first piece stops a little short of the paper's edge (if it crossed, printing would push
+  // it onto the next sheet with the second). On screen the two add up to the gap. In print the
+  // second, crossing the edge, moves to the top of the next sheet, so it is exactly that sheet's
+  // top margin: the text then lands where it should however much the first fell short.
+  const first = Math.max(0, Math.min(fill, gap) - 2)
   const a = document.createElement('span')
-  a.style.height = `${Math.min(fill, gap)}px`
+  a.style.height = `${first}px`
   const b = document.createElement('span')
-  b.style.height = `${Math.max(0, gap - Math.min(fill, gap))}px`
+  b.style.height = `${Math.max(0, gap - first)}px`
+  b.style.setProperty('--print-h', `${top}px`)
   wrap.append(a, b)
   return wrap
 }
@@ -265,8 +295,9 @@ export function createPagination(opts: {
   }
 
   let notesKey = ''
-  const renderNotes = (pageNotes: Note[][], g: PageGeometry) => {
-    const k = JSON.stringify(pageNotes.map((ns) => ns?.map((n) => [n.num, n.html])))
+  /** notes go right under the page's last line (LaTeX's \\raggedbottom), where `ends` has it */
+  const renderNotes = (pageNotes: Note[][], g: PageGeometry, ends: number[]) => {
+    const k = JSON.stringify([pageNotes.map((ns) => ns?.map((n) => [n.num, n.html])), ends.map(Math.round)])
     if (k === notesKey && opts.sheets.querySelector('.footnotes')) return
     notesKey = k
     opts.sheets.querySelectorAll('.sheet > .footnotes').forEach((e) => e.remove())
@@ -277,7 +308,8 @@ export function createPagination(opts: {
       box.className = 'footnotes'
       box.style.left = `${g.left ?? g.margin}px`
       box.style.right = `${g.right ?? g.margin}px`
-      box.style.bottom = `${g.bottom ?? g.margin}px`
+      if (ends[i] !== undefined) box.style.top = `${ends[i]}px`
+      else box.style.bottom = `${g.bottom ?? g.margin}px`
       box.innerHTML = ns.map(noteHtml).join('')
       sheets[i].append(box)
     })
@@ -293,6 +325,7 @@ export function createPagination(opts: {
 
     const counter = { n: 0 }
     opts.container.classList.add('measuring')
+    markShortDisplays(opts.container)
     const items: Item[] = []
     view.state.doc.forEach((node, offset) => {
       const el = view.nodeDOM(offset) as HTMLElement | null
@@ -318,8 +351,20 @@ export function createPagination(opts: {
     const sepH = measureNotes(items.flatMap((it) => it.notes), textWidth - (g.left ?? g.margin) - (g.right ?? g.margin))
     opts.container.classList.remove('measuring')
 
+    const textBottom = (it: Item) => it.bottom
     const breaks: Break[] = []
     const fnUsed: number[] = []
+    /** where the text of each page ends, from the top of its sheet */
+    const ends: number[] = []
+    const endAt = (y: number) => {
+      const k = Math.max(0, Math.floor((y - 1) / pitch))
+      ends[k] = Math.max(ends[k] ?? 0, y - k * pitch)
+    }
+    const lastPageEnds = () => {
+      // the document's end (\\clearpage) fills the last page too
+      const k = Math.max(0, Math.floor(Math.max(0, lastBottom - 1) / pitch))
+      ends[k] = Infinity
+    }
     const pageNotes: Note[][] = []
     const area = (k: number, extra: number) => {
       const h = (fnUsed[k] ?? 0) + extra
@@ -360,6 +405,7 @@ export function createPagination(opts: {
         offset += target - top
       }
       const page = Math.max(0, Math.floor((it.top + offset) / pitch))
+      endAt(textBottom(it) + offset)
       if (it.notes.length) {
         fnUsed[page] = (fnUsed[page] ?? 0) + own
         ;(pageNotes[page] ??= []).push(...it.notes)
@@ -367,6 +413,8 @@ export function createPagination(opts: {
       if (it.manual) {
         forceNext = true
         breakPage = Math.floor((it.top + offset) / pitch)
+        // \\newpage fills the rest of the page (\\vfil): its notes stay at the bottom
+        ends[breakPage] = Infinity
       }
       prevBottom = it.bottom
       lastBottom = it.bottom + offset
@@ -388,9 +436,10 @@ export function createPagination(opts: {
         const start = found[j].pos
         if (start <= it.pos + 1 || start >= it.pos + it.node.nodeSize - 1) return false
         const y = lines[j].top + off + shift
+        endAt(lines[j - 1].bottom + off + shift)
         const pageEnd = (page + 1) * pitch - g.gap
         const gap = contentTop(page + 1) - y
-        pieces.push({ pos: start, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1) })
+        pieces.push({ pos: start, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1), top: Math.round((contentTop(page + 1) - (page + 1) * pitch) * 100) / 100 })
         shift += gap
         page += 1
       }
@@ -404,7 +453,8 @@ export function createPagination(opts: {
     let pages = Math.max(1, Math.floor(Math.max(0, lastBottom - 1) / pitch) + 1)
     if (forceNext) pages += 1 // trailing manual break
     renderSheets(pages, g)
-    renderNotes(pageNotes, g)
+    lastPageEnds()
+    renderNotes(pageNotes, g, ends.map((e) => (Number.isFinite(e) ? e : (undefined as unknown as number))))
 
     const same =
       breaks.length === current.length &&
@@ -434,8 +484,8 @@ export function createPagination(opts: {
             meta
               .map((b) => {
                 if (b.gap !== undefined) {
-                  const { gap, fill = 0 } = b
-                  return Decoration.widget(b.pos, () => pageGap(gap, fill), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}` })
+                  const { gap, fill = 0, top = 0 } = b
+                  return Decoration.widget(b.pos, () => pageGap(gap, fill, top), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}-${top}` })
                 }
                 const node = state.doc.nodeAt(b.pos)
                 if (!node) return null

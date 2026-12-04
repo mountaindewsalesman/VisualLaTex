@@ -117,7 +117,7 @@ export function theoremCounterCss(preamble: string): string {
   const names = [...counters.keys()].map(counterName)
   const rules = [`${S} { counter-reset: sec subsec subsubsec eq fig fn ${names.join(' ')}; }`]
   const bySection = [...counters].filter(([, w]) => w === 'section').map(([c]) => counterName(c))
-  if (bySection.length) rules.push(`#pages.numbered-sections ${S} h1:not([data-star]) { counter-reset: subsec subsubsec ${bySection.join(' ')}; }`)
+  if (bySection.length) rules.push(`#pages .ProseMirror h1:not([data-star]) { counter-set: subsec 0 subsubsec 0 ${bySection.map((c) => `${c} 0`).join(' ')}; }`)
   for (const [c, w] of counters) {
     const n = counterName(c)
     rules.push(`${S} .thm-num[data-c="${n}"] { counter-increment: ${n}; }`)
