@@ -66,6 +66,7 @@ export async function importIntoLibrary(file: File, folderId: string | null): Pr
     const r = fromLatex(await file.text())
     const p = newProject(newId(), r.title || stem, folderId, r.doc, r.settings)
     p.preamble = r.preamble
+    p.trailer = r.trailer
     await saveProject(p, {})
     return [p.id]
   }

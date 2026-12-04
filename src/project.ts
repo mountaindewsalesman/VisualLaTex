@@ -15,6 +15,8 @@ export interface TexFile {
   content: JSONContent
   /** a sub-file that is also a complete document (standalone / subfiles class) keeps its own preamble */
   preamble?: string
+  /** text after \end{document}, kept verbatim */
+  trailer?: string
 }
 export interface TextFile {
   kind: 'text'
@@ -43,6 +45,8 @@ export interface Project {
   dirs: string[]
   /** imported preamble of the main file, kept verbatim */
   preamble?: string
+  /** text after the main file's \end{document}, kept verbatim */
+  trailer?: string
   /** plain text for search */
   text?: string
 }
@@ -234,7 +238,7 @@ export function texFileSource(p: Project, path: string): { tex: string; images: 
   if (!f || f.kind !== 'tex') return { tex: '', images: [] }
   const { tex: body, images } = toLatexBody(f.content, p.settings, dirname(p.main))
   if (path !== p.main) {
-    if (f.preamble) return { tex: `${f.preamble.replace(/\s+$/, '')}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`, images }
+    if (f.preamble) return { tex: `${f.preamble.replace(/\s+$/, '')}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n${f.trailer ?? ''}`, images }
     return { tex: `% ${basename(path)} — part of ${p.name}\n\n${body}\n`, images }
   }
   // packages needed by any file of the project
@@ -242,7 +246,7 @@ export function texFileSource(p: Project, path: string): { tex: string; images: 
     .filter(([k, x]) => k !== path && x.kind === 'tex')
     .map(([, x]) => toLatexBody((x as TexFile).content, p.settings).tex)
     .join('\n')
-  return { tex: `${makePreamble(p.settings, p.name, p.preamble, `${body}\n${all}`)}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`, images }
+  return { tex: `${makePreamble(p.settings, p.name, p.preamble, `${body}\n${all}`)}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n${p.trailer ?? ''}`, images }
 }
 
 /** The project as files, ready to zip (the usual LaTeX project layout). */
@@ -344,10 +348,11 @@ export function filesToProject(entries: Record<string, Uint8Array>, id: string, 
   setEnvNamesFromPreamble(mainHead)
   for (const path of [main, ...texPaths.filter((p) => p !== main)]) {
     const r = fromLatex(texSources[path], { resolveImage, resolveInput, mainPreamble: path === main ? undefined : mainHead })
-    project.files[path] = { kind: 'tex', content: r.doc, ...(path !== main && r.preamble ? { preamble: r.preamble } : {}) }
+    project.files[path] = { kind: 'tex', content: r.doc, ...(path !== main && r.preamble ? { preamble: r.preamble } : {}), ...(path !== main && r.trailer ? { trailer: r.trailer } : {}) }
     if (path === main) {
       project.settings = { ...project.settings, ...r.settings }
       project.preamble = r.preamble
+      project.trailer = r.trailer
       if (r.title && texSources[path].includes(VLX_MARK)) project.name = r.title
     }
   }

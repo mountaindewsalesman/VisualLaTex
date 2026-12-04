@@ -11,13 +11,15 @@ import { pdfFirstPageImage, renderPdfInto } from './pdf'
 import { EnvBlock, RawBlock, RawInline } from './raw'
 import { Vspace } from './vspace'
 import { TextCaseMark } from './textcase'
-import { applyClassStyle } from './classstyle'
+import { Footnote, textLatexToHtml } from './footnote'
+import { applyClassStyle, dateAsFootnote } from './classstyle'
+import { marginsFromPreamble, type Margins } from './geometry'
 import { setEnvNamesFromPreamble } from './envs'
-import { SpellCheck, spellEnabled, setSpellEnabled } from './spell'
+import { SpellCheck, spellEnabled, setSpellEnabled, setDocumentDictionary } from './spell'
 import { codeEditor, languageFor, lowlight } from './highlight'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks } from './math'
-import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeometry } from './pages'
+import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeometry, type Note } from './pages'
 import { Figure, insertImageFiles, insertFigureFiles, assetHooks, assetEvents } from './figure'
 import { Include, includeHooks } from './include'
 import { SlashCommands } from './slash'
@@ -74,16 +76,25 @@ let active = 'main.tex'
 let settings: DocSettings = project.settings
 const pagesEl = $('#pages')
 let printing = false
+/** page margins the document's preamble asks for (null: the app's 1in margins) */
+let docMargins: Margins | null = null
 
 function geometry(): PageGeometry {
   const p = PAPER[settings.paper]
-  return { width: p.width, height: p.height, margin: 96, gap: printing ? 0 : 28 }
+  const m = docMargins
+  if (!m) return { width: p.width, height: p.height, margin: 96, gap: printing ? 0 : 28 }
+  return { width: p.width, height: p.height, margin: m.top, bottom: m.bottom, left: m.left, right: m.right, footskip: m.footskip, gap: printing ? 0 : 28 }
 }
 
 function applySettings() {
   const p = PAPER[settings.paper]
   pagesEl.style.setProperty('--page-w', `${p.width}px`)
   pagesEl.style.setProperty('--page-h', `${p.height}px`)
+  docMargins = marginsFromPreamble(mainPreamble(), p, settings.fontSize)
+  const g = geometry()
+  pagesEl.style.setProperty('--margin', `${g.margin}px`)
+  pagesEl.style.setProperty('--margin-l', `${g.left ?? g.margin}px`)
+  pagesEl.style.setProperty('--margin-r', `${g.right ?? g.margin}px`)
   pagesEl.style.fontSize = `${settings.fontSize}pt`
   pagesEl.classList.toggle('numbered-sections', settings.numberSections)
   let style = document.getElementById('page-size-style')
@@ -97,6 +108,14 @@ function applySettings() {
   ;($('#set-font') as HTMLSelectElement).value = String(settings.fontSize)
   ;($('#set-class') as HTMLSelectElement).value = settings.docClass
   ;($('#set-number') as HTMLInputElement).checked = settings.numberSections
+  const dict = settings.dictionary ?? []
+  const dictEl = $<HTMLTextAreaElement>('#set-dict')
+  if (document.activeElement !== dictEl) dictEl.value = dict.join(' ')
+  setDocumentDictionary(dict, (words) => {
+    settings = { ...settings, dictionary: words }
+    applySettings()
+    scheduleSave()
+  })
   pagination?.relayout()
 }
 
@@ -108,7 +127,23 @@ imageInput.accept = 'image/*'
 imageInput.multiple = true
 const pickImage = () => imageInput.click()
 
-const pagination = createPagination({ container: pagesEl, sheets: $('#sheets'), geometry })
+const escapeHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const pagination = createPagination({
+  container: pagesEl,
+  sheets: $('#sheets'),
+  geometry,
+  notes: (node, counter) => {
+    const out: Note[] = []
+    if (node.type.name === 'paragraph' && node.attrs.role === 'date' && dateAsFootnote()) {
+      const text = node.textContent.trim()
+      if (text) out.push({ html: `<i>Date</i>: ${escapeHtml(text)}.`, num: null, h: 0 })
+    }
+    node.descendants((n) => {
+      if (n.type.name === 'footnote') out.push({ html: textLatexToHtml(n.attrs.latex), num: ++counter.n, h: 0 })
+    })
+    return out
+  },
+})
 
 function includeSubfile() {
   const name = window.prompt('Sub-file to include (created if it does not exist)', uniquePath(project, 'sections/section.tex'))
@@ -127,6 +162,20 @@ const LatexAttrs = Extension.create({
   name: 'latexAttrs',
   addGlobalAttributes() {
     return [
+      {
+        types: ['paragraph'],
+        attributes: {
+          role: { default: null, keepOnSplit: false, renderHTML: (a) => (a.role ? { 'data-role': a.role } : {}), parseHTML: (el) => el.getAttribute('data-role') },
+          cont: { default: null, keepOnSplit: false, renderHTML: (a) => (a.cont ? { 'data-cont': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-cont') ? true : null) },
+        },
+      },
+      {
+        types: ['title'],
+        attributes: {
+          maketitle: { default: null, renderHTML: (a) => (a.maketitle ? { 'data-maketitle': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-maketitle') ? true : null) },
+          nodate: { default: null, renderHTML: (a) => (a.nodate ? { 'data-nodate': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-nodate') ? true : null) },
+        },
+      },
       {
         types: ['heading'],
         attributes: {
@@ -178,6 +227,7 @@ const editor = new Editor({
     RawBlock,
     Vspace,
     TextCaseMark,
+    Footnote,
     RawInline,
   ],
   editorProps: { attributes: { spellcheck: 'false' } },
@@ -458,9 +508,10 @@ function setTexMode(path: string, mode: 'visual' | 'source') {
   } else if (mode === 'visual' && f.kind === 'text') {
     const isMain = path === project.main
     const r = fromLatex(f.text, { ...projectResolvers(project, dirname(project.main)), mainPreamble: isMain ? undefined : mainPreamble() })
-    project.files[path] = { kind: 'tex', content: r.doc, ...(!isMain && r.preamble ? { preamble: r.preamble } : {}) }
+    project.files[path] = { kind: 'tex', content: r.doc, ...(!isMain && r.preamble ? { preamble: r.preamble } : {}), ...(!isMain && r.trailer ? { trailer: r.trailer } : {}) }
     if (isMain) {
       project.preamble = r.preamble
+      project.trailer = r.trailer
       settings = { ...settings, ...r.settings }
       applySettings()
     }
@@ -593,7 +644,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
     e.preventDefault()
     dirty = true
-    flushSave().then(() => toast('Saved in this browser — use Download for .tex / .zip'))
+    flushSave().then(() => toast('Saved in this browser — use Save to disk for .tex / .zip'))
   }
 })
 
@@ -728,7 +779,7 @@ function exportReady() {
   project.name = nameInput.value.trim() || 'Untitled project'
 }
 
-$('#export-menu').addEventListener('click', (e) => {
+const onMenuAction = (e: Event) => {
   const a = ((e.target as HTMLElement).closest('button') as HTMLElement | null)?.dataset.action
   exportReady()
   if (a === 'download-tex') {
@@ -736,11 +787,14 @@ $('#export-menu').addEventListener('click', (e) => {
     download(basename(path), texFileSource(project, path).tex, 'application/x-tex')
   } else if (a === 'download-zip') download(`${safeName(project.name)}.zip`, singleProjectZip(project, assets) as BlobPart, 'application/zip')
   else if (a === 'download-vlx') download(`${safeName(project.name)}.vlx`, projectToVlx(project, assets), 'application/json')
-  else if (a === 'print') {
+  else if (a === 'pdf' || a === 'print') {
     if (views.pages.hidden) openPath(project.main)
-    window.print()
+    if (a === 'pdf') toast('Choose “Save as PDF” as the printer')
+    setTimeout(() => window.print(), a === 'pdf' ? 600 : 0)
   } else if (a === 'overleaf') openInOverleaf()
-})
+}
+$('#save-menu').addEventListener('click', onMenuAction)
+$('#export-menu').addEventListener('click', onMenuAction)
 
 function openInOverleaf() {
   const files = projectToFiles(project, assets)
@@ -802,6 +856,7 @@ function setupMenu(btnSel: string, menuSel: string) {
     if ((e.target as HTMLElement).closest('button')) menu.classList.remove('open')
   })
 }
+setupMenu('#save-btn', '#save-menu')
 setupMenu('#export-btn', '#export-menu')
 setupMenu('#settings-btn', '#settings-menu')
 document.addEventListener('click', (e) => {
@@ -818,6 +873,10 @@ onSetting('#set-paper', (el) => (settings.paper = el.value as DocSettings['paper
 onSetting('#set-font', (el) => (settings.fontSize = Number(el.value) as DocSettings['fontSize']))
 onSetting('#set-class', (el) => (settings.docClass = el.value as DocSettings['docClass']))
 onSetting('#set-number', (el) => (settings.numberSections = el.checked))
+onSetting('#set-dict', (el) => {
+  const words = [...new Set(el.value.split(/[\s,]+/).filter(Boolean))]
+  settings = { ...settings, dictionary: words.length ? words : undefined }
+})
 
 /* app preferences (not part of the document) */
 const themeSel = $<HTMLSelectElement>('#set-theme')
@@ -861,40 +920,6 @@ document.addEventListener('keydown', (e) => {
 
 $('#help-btn').addEventListener('click', () => openModal('#help-modal'))
 
-const sourceText = $<HTMLTextAreaElement>('#source-text')
-const sourceCode = codeEditor(sourceText)
-let sourcePath = ''
-$('#source-btn').addEventListener('click', () => {
-  exportReady()
-  sourcePath = project.files[active]?.kind === 'tex' ? active : project.main
-  sourceText.value = texFileSource(project, sourcePath).tex
-  sourceCode.setLanguage('latex')
-  $('#source-title').textContent = sourcePath
-  openModal('#source-modal')
-  sourceText.focus()
-  sourceText.setSelectionRange(0, 0)
-  sourceText.scrollTop = 0
-  sourceCode.refresh()
-})
-$('#source-copy').addEventListener('click', async () => {
-  await navigator.clipboard.writeText(sourceText.value)
-  toast('LaTeX copied to clipboard')
-})
-$('#source-apply').addEventListener('click', () => {
-  const r = fromLatex(sourceText.value, projectResolvers(project, dirname(sourcePath)))
-  openPath(sourcePath)
-  editor.chain().setContent(r.doc, { emitUpdate: true }).run()
-  if (sourcePath === project.main) {
-    settings = { ...settings, ...r.settings }
-    project.preamble = r.preamble
-    setMathMacros(project.preamble ? parseMacros(project.preamble) : {})
-    applySettings()
-  }
-  scheduleSave()
-  $('#source-modal').hidden = true
-  toast('Rebuilt from LaTeX (Ctrl+Z to undo)')
-})
-
 let toastTimer: number | undefined
 function toast(msg: string) {
   const t = $('#toast')
@@ -906,12 +931,17 @@ function toast(msg: string) {
 
 /* ------------------------------------------------------------------ print */
 
+let screenTitle = ''
 window.addEventListener('beforeprint', () => {
+  // the PDF takes the page title as its name and title: just the project's
+  screenTitle = document.title
+  document.title = nameInput.value.trim() || 'Untitled project'
   printing = true
   pagesEl.classList.add('printing')
   pagination.relayout()
 })
 window.addEventListener('afterprint', () => {
+  if (screenTitle) document.title = screenTitle
   printing = false
   pagesEl.classList.remove('printing')
   pagination.relayout()

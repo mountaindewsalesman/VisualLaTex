@@ -12,6 +12,9 @@ const ENABLED_KEY = 'vlx:spellcheck'
 
 const personal = new Set<string>(JSON.parse(localStorage.getItem(PERSONAL_KEY) ?? '[]'))
 const known = new Map<string, boolean>() // word → correct?
+/** the open document's own dictionary */
+let docWords = new Set<string>()
+let onDocWordsChange: ((words: string[]) => void) | null = null
 let worker: Worker | null = null
 let nextId = 1
 const pending = new Map<number, (data: any) => void>()
@@ -19,6 +22,12 @@ const listeners = new Set<() => void>()
 
 export function spellEnabled() {
   return localStorage.getItem(ENABLED_KEY) !== '0'
+}
+/** the open document's dictionary; `onChange` is called when a word is added from the menu */
+export function setDocumentDictionary(words: string[], onChange: (words: string[]) => void) {
+  docWords = new Set(words)
+  onDocWordsChange = onChange
+  listeners.forEach((f) => f())
 }
 export function setSpellEnabled(on: boolean) {
   localStorage.setItem(ENABLED_KEY, on ? '1' : '0')
@@ -52,7 +61,7 @@ const WORD = /[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’][A-Za-zÀ-ÖØ-öø-ÿ]+)*/g
 const BUILTIN = new Set(['Ctrl', 'Cmd', 'Alt', 'Shift', 'Esc', 'Enter', 'Backspace', 'LaTeX', 'TeX', 'Overleaf', 'MathLive', 'BibTeX', 'pdf', 'zip', 'tex', 'png', 'jpg', 'svg', 'subfile', 'subsubsection', 'subsection', 'preamble'])
 
 function skipWord(w: string) {
-  return w.length < 2 || BUILTIN.has(w) || /^[A-Z]+s?$/.test(w) || /[a-z][A-Z]/.test(w) || personal.has(w) || personal.has(w.toLowerCase())
+  return w.length < 2 || BUILTIN.has(w) || /^[A-Z]+s?$/.test(w) || /[a-z][A-Z]/.test(w) || personal.has(w) || personal.has(w.toLowerCase()) || docWords.has(w) || docWords.has(w.toLowerCase())
 }
 
 /** words of a text block, with document positions */
@@ -155,18 +164,19 @@ export const SpellCheck = Extension.create({
                   ? suggestions.map((s) => ({ label: s, action: () => view.dispatch(view.state.tr.insertText(s, from, to)) }))
                   : [{ label: 'No suggestions', disabled: true }]
                 entries.push('sep', {
-                  label: `Add “${word}” to dictionary`,
+                  label: `Add “${word}” to this document’s dictionary`,
                   action: () => {
-                    personal.add(word)
-                    localStorage.setItem(PERSONAL_KEY, JSON.stringify([...personal]))
-                    getWorker().postMessage({ type: 'add', word })
-                    known.set(word, true)
+                    docWords.add(word)
+                    onDocWordsChange?.([...docWords])
                     schedule(0)
                   },
                 })
                 entries.push({
-                  label: 'Ignore everywhere',
+                  label: `Add “${word}” to my dictionary (all documents)`,
                   action: () => {
+                    personal.add(word)
+                    localStorage.setItem(PERSONAL_KEY, JSON.stringify([...personal]))
+                    getWorker().postMessage({ type: 'add', word })
                     known.set(word, true)
                     schedule(0)
                   },

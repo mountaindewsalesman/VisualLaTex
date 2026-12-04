@@ -8,6 +8,8 @@ export interface DocSettings {
   fontSize: 10 | 11 | 12
   numberSections: boolean
   docClass: 'article' | 'report'
+  /** words the spell checker accepts in this document */
+  dictionary?: string[]
 }
 
 export const DEFAULT_SETTINGS: DocSettings = { paper: 'letter', fontSize: 11, numberSections: true, docClass: 'article' }
@@ -168,11 +170,15 @@ function inline(nodes: JSONContent[] | undefined, ctx: Ctx): string {
       case 'hardBreak':
         out += i === 0 ? '\\mbox{}\\\\\n' : '\\\\\n'
         break
+      case 'footnote':
+        out += `\\footnote{${String(n.attrs?.latex ?? '')}}`
+        break
       case 'rawInline': {
         const l = String(n.attrs?.latex ?? '')
         const next = nodes[i + 1]
         // a bare control word glued to following letters needs a terminator
-        out += l + (/\\[a-zA-Z]+$/.test(l) && next?.type === 'text' && /^[a-zA-Z]/.test(next.text ?? '') ? '{}' : '')
+        // a bare control word (or a theorem head like \sol[note]) glued to following letters gets a space
+        out += l + (/\\[a-zA-Z]+(\[[^\]]*\])?$/.test(l) && next?.type === 'text' && /^[a-zA-Z]/.test(next.text ?? '') ? ' ' : '')
         break
       }
       default:
@@ -312,6 +318,19 @@ function blocks(nodes: JSONContent[] | undefined, ctx: Ctx, settings: DocSetting
   const out: string[] = []
   let i = 0
   while (i < nodes.length) {
+    if (nodes[i].type === 'title' && nodes[i].attrs?.maketitle) {
+      // \title, \author, \date and \maketitle, as the document had them
+      const t = nodes[i++]
+      const lines = [`\\title{${inline(t.content, ctx)}}`]
+      while (i < nodes.length && nodes[i].type === 'paragraph' && (nodes[i].attrs?.role === 'author' || nodes[i].attrs?.role === 'date')) {
+        const p = nodes[i++]
+        lines.push(`\\${p.attrs!.role}{${inline(p.content, ctx)}}`)
+      }
+      if (t.attrs?.nodate && !lines.some((l) => l.startsWith('\\date'))) lines.push('\\date{}')
+      lines.push('\\maketitle')
+      out.push(lines.join('\n'))
+      continue
+    }
     const env = blockEnvKind(nodes[i])
     if (env) {
       // group consecutive blocks that share an alignment environment
@@ -322,7 +341,9 @@ function blocks(nodes: JSONContent[] | undefined, ctx: Ctx, settings: DocSetting
       }
       out.push(`\\begin{${env}}\n${indent(group.join('\n\n'))}\n\\end{${env}}`)
     } else {
-      out.push(block(nodes[i], ctx, settings))
+      // a paragraph continuing after a display is written without a blank line
+      if (nodes[i].type === 'paragraph' && nodes[i].attrs?.cont && out.length) out[out.length - 1] += `\n${block(nodes[i], ctx, settings)}`
+      else out.push(block(nodes[i], ctx, settings))
       i++
     }
   }

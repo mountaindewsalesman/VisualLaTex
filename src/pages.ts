@@ -1,6 +1,7 @@
 import { Node, Extension, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
+import type { Node as PMNode } from '@tiptap/pm/model'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -59,8 +60,14 @@ export const PageBreak = Node.create({
 export interface PageGeometry {
   width: number
   height: number
+  /** top margin (and the other sides when they are not given) */
   margin: number
   gap: number
+  bottom?: number
+  left?: number
+  right?: number
+  /** from the bottom of the text to the page number's baseline */
+  footskip?: number
 }
 
 export const PAPER: Record<string, { width: number; height: number }> = {
@@ -71,6 +78,140 @@ export const PAPER: Record<string, { width: number; height: number }> = {
 interface Break {
   pos: number
   margin: number
+  /** a break inside a paragraph: space before the line at pos, split at the paper edge */
+  gap?: number
+  fill?: number
+}
+
+export interface Note {
+  html: string
+  /** printed number, or null for unnumbered notes such as amsart's date */
+  num: number | null
+  h: number
+}
+
+interface Item {
+  pos: number
+  node: PMNode
+  el: HTMLElement
+  top: number
+  bottom: number
+  manual: boolean
+  keepWithNext: boolean
+  notes: Note[]
+}
+
+/**
+ * The document position where the visual line starting at clientTop begins, found by a
+ * binary search over the paragraph's characters and inline atoms (works off-screen too).
+ */
+function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number {
+  type U = { node: globalThis.Node; off: number; atom?: HTMLElement }
+  const units: U[] = []
+  const walk = (n: globalThis.Node) => {
+    for (const c of Array.from(n.childNodes)) {
+      if (c.nodeType === 3) for (let k = 0; k < (c.textContent ?? '').length; k++) units.push({ node: c, off: k })
+      else if (c instanceof HTMLElement) {
+        if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap')) continue
+        if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
+        else walk(c)
+      }
+    }
+  }
+  walk(el)
+  const r = document.createRange()
+  const mid = (u: U) => {
+    let b: DOMRect
+    if (u.atom) b = u.atom.getBoundingClientRect()
+    else {
+      r.setStart(u.node, u.off)
+      r.setEnd(u.node, u.off + 1)
+      const rs = r.getClientRects()
+      b = rs[rs.length - 1] ?? r.getBoundingClientRect()
+    }
+    return b.bottom - 2
+  }
+  let lo = 0
+  let hi = units.length
+  while (lo < hi) {
+    const m = (lo + hi) >> 1
+    if (mid(units[m]) < clientTop) lo = m + 1
+    else hi = m
+  }
+  // skip spaces that wrapped onto the end of the previous line
+  while (lo < units.length && !units[lo].atom && /\s/.test(units[lo].node.textContent![units[lo].off]) && mid(units[lo]) < clientTop + 4) lo++
+  const u = units[lo]
+  if (!u) return -1
+  try {
+    if (u.atom) return view.posAtDOM(u.atom.parentNode!, Array.prototype.indexOf.call(u.atom.parentNode!.childNodes, u.atom))
+    return view.posAtDOM(u.node, u.off)
+  } catch {
+    return -1
+  }
+}
+
+/** visual lines of a block, in coordinates relative to the editor */
+function lineBoxes(el: HTMLElement, root: HTMLElement) {
+  const base = root.getBoundingClientRect()
+  const r = document.createRange()
+  r.selectNodeContents(el)
+  const rects = [...r.getClientRects()].filter((x) => x.width > 0.5 && x.height > 0.5).sort((a, b) => a.top - b.top)
+  const lines: { top: number; bottom: number; height: number; clientTop: number; clientLeft: number }[] = []
+  for (const x of rects) {
+    const last = lines[lines.length - 1]
+    if (last && x.top < last.clientTop + last.height - 2) {
+      last.height = Math.max(last.height, x.bottom - last.clientTop)
+      last.bottom = last.clientTop + last.height - base.top
+      last.clientLeft = Math.min(last.clientLeft, x.left)
+    } else lines.push({ top: x.top - base.top, bottom: x.bottom - base.top, height: x.height, clientTop: x.top, clientLeft: x.left })
+  }
+  return lines
+}
+
+let measureBox: HTMLElement | null = null
+const noteHeights = new Map<string, number>()
+/** measures footnote heights (cached) and returns the height of the rule and skip above them */
+function measureNotes(notes: Note[], width: number): number {
+  if (!measureBox) {
+    measureBox = document.createElement('div')
+    measureBox.className = 'footnotes fn-measure'
+    measureBox.setAttribute('aria-hidden', 'true')
+  }
+  const host = document.getElementById('pages') ?? document.body
+  if (measureBox.parentElement !== host) host.append(measureBox)
+  measureBox.style.width = `${width}px`
+  measureBox.innerHTML = ''
+  const sep = measureBox.offsetHeight
+  for (const n of notes) {
+    const key = `${width}|${n.num}|${n.html}`
+    let h = noteHeights.get(key)
+    if (h === undefined) {
+      measureBox.innerHTML = noteHtml(n)
+      h = (measureBox.firstElementChild as HTMLElement).offsetHeight
+      noteHeights.set(key, h)
+    }
+    n.h = h
+  }
+  measureBox.innerHTML = ''
+  return sep
+}
+
+/** the space inside a paragraph that carries its remaining lines to the next page */
+function pageGap(gap: number, fill: number) {
+  const wrap = document.createElement('span')
+  wrap.className = 'pgap'
+  wrap.contentEditable = 'false'
+  // two pieces so printing breaks the page between them rather than pushing both over
+  const a = document.createElement('span')
+  a.style.height = `${Math.min(fill, gap)}px`
+  const b = document.createElement('span')
+  b.style.height = `${Math.max(0, gap - Math.min(fill, gap))}px`
+  wrap.append(a, b)
+  return wrap
+}
+
+export function noteHtml(n: Pick<Note, 'html' | 'num'>) {
+  return `<div class="fn">${n.num !== null ? `<sup>${n.num}</sup>` : ''}${n.html}</div>`
 }
 
 const key = new PluginKey<DecorationSet>('pagination')
@@ -84,19 +225,25 @@ export function createPagination(opts: {
   container: HTMLElement
   sheets: HTMLElement
   geometry: () => PageGeometry
+  /** footnotes a top-level node puts on its page; counter numbers them in order */
+  notes?: (node: PMNode, counter: { n: number }) => Note[]
 }) {
   let scheduled = false
   let current: Break[] = []
   let pageCount = 0
+  let sheetsKey = ''
   let theView: EditorView | null = null
 
   const renderSheets = (n: number, g: PageGeometry) => {
     const pitch = g.height + g.gap
     opts.container.style.height = `${n * pitch - g.gap}px`
-    if (n === pageCount && opts.sheets.childElementCount === n) {
+    const gk = `${n}|${g.height}|${g.gap}|${g.bottom}|${g.footskip}`
+    if (gk === sheetsKey && opts.sheets.childElementCount === n) {
       return
     }
+    sheetsKey = gk
     pageCount = n
+    notesKey = ''
     opts.sheets.innerHTML = ''
     for (let i = 0; i < n; i++) {
       const s = document.createElement('div')
@@ -106,9 +253,34 @@ export function createPagination(opts: {
       const num = document.createElement('div')
       num.className = 'page-number'
       num.textContent = String(i + 1)
+      if (g.footskip !== undefined) {
+        // the number's baseline sits \footskip below the text
+        num.style.bottom = 'auto'
+        num.style.top = `calc(${g.height - (g.bottom ?? g.margin) + g.footskip}px - 0.93em)`
+        num.style.lineHeight = '1.2'
+      }
       s.append(num)
       opts.sheets.append(s)
     }
+  }
+
+  let notesKey = ''
+  const renderNotes = (pageNotes: Note[][], g: PageGeometry) => {
+    const k = JSON.stringify(pageNotes.map((ns) => ns?.map((n) => [n.num, n.html])))
+    if (k === notesKey && opts.sheets.querySelector('.footnotes')) return
+    notesKey = k
+    opts.sheets.querySelectorAll('.sheet > .footnotes').forEach((e) => e.remove())
+    const sheets = opts.sheets.children
+    pageNotes.forEach((ns, i) => {
+      if (!ns?.length || !sheets[i]) return
+      const box = document.createElement('div')
+      box.className = 'footnotes'
+      box.style.left = `${g.left ?? g.margin}px`
+      box.style.right = `${g.right ?? g.margin}px`
+      box.style.bottom = `${g.bottom ?? g.margin}px`
+      box.innerHTML = ns.map(noteHtml).join('')
+      sheets[i].append(box)
+    })
   }
 
   const layout = (view: EditorView) => {
@@ -117,24 +289,43 @@ export function createPagination(opts: {
     const g = opts.geometry()
     const pitch = g.height + g.gap
     const contentTop = (k: number) => k * pitch + g.margin
-    const contentBottom = (k: number) => k * pitch + g.height - g.margin
+    const contentBottom = (k: number) => k * pitch + g.height - (g.bottom ?? g.margin)
 
+    const counter = { n: 0 }
     opts.container.classList.add('measuring')
-    const items: { pos: number; top: number; bottom: number; manual: boolean; keepWithNext: boolean }[] = []
+    const items: Item[] = []
     view.state.doc.forEach((node, offset) => {
       const el = view.nodeDOM(offset) as HTMLElement | null
       if (!el || !(el instanceof HTMLElement)) return
+      if (!el.getClientRects().length) {
+        // hidden (e.g. amsart's date, printed as a footnote): only its notes count, on the block before
+        const notes = opts.notes ? opts.notes(node, counter) : []
+        if (notes.length && items.length) items[items.length - 1].notes.push(...notes)
+        return
+      }
       items.push({
         pos: offset,
+        node,
+        el,
         top: el.offsetTop,
         bottom: el.offsetTop + el.offsetHeight,
         manual: node.type.name === 'pageBreak',
         keepWithNext: node.type.name === 'heading' || node.type.name === 'title',
+        notes: opts.notes ? opts.notes(node, counter) : [],
       })
     })
+    const textWidth = (opts.container.querySelector('.ProseMirror') as HTMLElement | null)?.clientWidth ?? 624
+    const sepH = measureNotes(items.flatMap((it) => it.notes), textWidth - (g.left ?? g.margin) - (g.right ?? g.margin))
     opts.container.classList.remove('measuring')
 
     const breaks: Break[] = []
+    const fnUsed: number[] = []
+    const pageNotes: Note[][] = []
+    const area = (k: number, extra: number) => {
+      const h = (fnUsed[k] ?? 0) + extra
+      return h > 0 ? h + sepH : 0
+    }
+    const limit = (k: number, extra = 0) => contentBottom(k) - area(k, extra)
     let offset = 0
     let prevBottom = 0
     let forceNext = false
@@ -143,26 +334,35 @@ export function createPagination(opts: {
     items.forEach((it, i) => {
       const top = it.top + offset
       let h = it.bottom - it.top
+      const own = it.notes.reduce((a, n) => a + n.h, 0)
       // keep headings together with (the first lines of) what follows them
       const next = items[i + 1]
       if (it.keepWithNext && next && !next.manual) h = next.top - it.top + Math.min(next.bottom - next.top, 40)
       const k = Math.floor(top / pitch)
       let target: number | null = null
+      let split = false
       if (forceNext) {
         target = contentTop(breakPage + 1)
         forceNext = false
       } else if (top < contentTop(k) - 0.5 && i > 0) {
         // landed in a top margin / gap after an oversized block
         target = contentTop(k)
-      } else if (top > contentBottom(k)) {
+      } else if (top > limit(k, own)) {
         target = contentTop(k + 1)
-      } else if (top + h > contentBottom(k) + 0.5 && top > contentTop(k) + 1 && !it.manual) {
-        target = contentTop(k + 1)
+      } else if (top + h > limit(k, own) + 0.5 && top > contentTop(k) + 1 && !it.manual) {
+        // a paragraph is split between pages at a line; anything else moves to the next page
+        split = it.node.isTextblock && !it.keepWithNext && splitParagraph(view, it, offset, k)
+        if (!split) target = contentTop(k + 1)
       }
       if (target !== null && i > 0) {
         const margin = target - prevBottom - offset
         breaks.push({ pos: it.pos, margin: Math.round(margin * 10) / 10 })
         offset += target - top
+      }
+      const page = Math.max(0, Math.floor((it.top + offset) / pitch))
+      if (it.notes.length) {
+        fnUsed[page] = (fnUsed[page] ?? 0) + own
+        ;(pageNotes[page] ??= []).push(...it.notes)
       }
       if (it.manual) {
         forceNext = true
@@ -172,13 +372,43 @@ export function createPagination(opts: {
       lastBottom = it.bottom + offset
     })
 
+    /** splits a paragraph that crosses the bottom of page k (and any page after) at line starts */
+    function splitParagraph(v: EditorView, it: Item, off: number, k: number): boolean {
+      opts.container.classList.add('measuring')
+      const lines = lineBoxes(it.el, v.dom)
+      const found = lines.map((ln) => ({ pos: lineStart(v, it.el, ln.clientTop), top: ln.top }))
+      opts.container.classList.remove('measuring')
+      if (lines.length < 2) return false
+      const own = it.notes.reduce((a, n) => a + n.h, 0)
+      let page = k
+      let shift = 0
+      const pieces: Break[] = []
+      for (let j = 1; j < lines.length; j++) {
+        if (lines[j].bottom + off + shift <= limit(page, own) + 0.5) continue
+        const start = found[j].pos
+        if (start <= it.pos + 1 || start >= it.pos + it.node.nodeSize - 1) return false
+        const y = lines[j].top + off + shift
+        const pageEnd = (page + 1) * pitch - g.gap
+        const gap = contentTop(page + 1) - y
+        pieces.push({ pos: start, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1) })
+        shift += gap
+        page += 1
+      }
+      // every line fits: only trailing space (a \vspace, a margin) crosses, which LaTeX drops at a break
+      if (!pieces.length) return true
+      breaks.push(...pieces)
+      offset += shift
+      return true
+    }
+
     let pages = Math.max(1, Math.floor(Math.max(0, lastBottom - 1) / pitch) + 1)
     if (forceNext) pages += 1 // trailing manual break
     renderSheets(pages, g)
+    renderNotes(pageNotes, g)
 
     const same =
       breaks.length === current.length &&
-      breaks.every((b, i) => b.pos === current[i].pos && Math.abs(b.margin - current[i].margin) < 0.6)
+      breaks.every((b, i) => b.pos === current[i].pos && Math.abs(b.margin - current[i].margin) < 0.6 && Math.abs((b.gap ?? 0) - (current[i].gap ?? 0)) < 0.6)
     if (!same) {
       current = breaks
       view.dispatch(view.state.tr.setMeta(key, breaks).setMeta('addToHistory', false))
@@ -203,6 +433,10 @@ export function createPagination(opts: {
             state.doc,
             meta
               .map((b) => {
+                if (b.gap !== undefined) {
+                  const { gap, fill = 0 } = b
+                  return Decoration.widget(b.pos, () => pageGap(gap, fill), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}` })
+                }
                 const node = state.doc.nodeAt(b.pos)
                 if (!node) return null
                 return Decoration.node(b.pos, b.pos + node.nodeSize, { class: 'pb', style: `--pb:${b.margin}px` })
@@ -242,6 +476,7 @@ export function createPagination(opts: {
       if (theView) {
         current = [] // force decorations to be re-sent
         pageCount = -1
+        sheetsKey = ''
         layout(theView)
       }
     },

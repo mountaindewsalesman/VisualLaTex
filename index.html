@@ -31,18 +31,20 @@
       </span>
       <span id="save-status" class="muted"></span>
       <div class="spacer"></div>
-      <button class="text-btn" id="source-btn" title="View or edit the LaTeX source (Ctrl+Shift+L)">
-        <svg viewBox="0 0 24 24"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6" /></svg>
-        LaTeX source
-      </button>
       <div class="menu-wrap">
-        <button class="text-btn primary" id="export-btn">Download ▾</button>
-        <div class="menu" id="export-menu">
+        <button class="text-btn" id="save-btn" title="Save the LaTeX to your computer">Save to disk ▾</button>
+        <div class="menu" id="save-menu">
           <button data-action="download-zip">Project as .zip (LaTeX + images)</button>
           <button data-action="download-tex">This file (.tex)</button>
           <button data-action="download-vlx">Project backup (.vlx)</button>
+        </div>
+      </div>
+      <div class="menu-wrap">
+        <button class="text-btn primary" id="export-btn">Export ▾</button>
+        <div class="menu" id="export-menu">
+          <button data-action="pdf">PDF…</button>
+          <button data-action="print">Print…</button>
           <hr />
-          <button data-action="print">Print / save as PDF</button>
           <button data-action="overleaf">Open in Overleaf ↗</button>
         </div>
       </div>
@@ -51,11 +53,14 @@
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
         </button>
         <div class="menu settings" id="settings-menu">
+          <div class="menu-head">This document</div>
           <label>Paper <select id="set-paper"><option value="letter">US Letter</option><option value="a4">A4</option></select></label>
           <label>Base font <select id="set-font"><option value="10">10 pt</option><option value="11">11 pt</option><option value="12">12 pt</option></select></label>
           <label>Class <select id="set-class"><option value="article">article</option><option value="report">report</option></select></label>
           <label class="check"><input type="checkbox" id="set-number" /> Number sections</label>
+          <label class="stack">Accepted spellings <textarea id="set-dict" rows="2" spellcheck="false" placeholder="e.g. Papaya hotdog"></textarea></label>
           <hr />
+          <div class="menu-head">All documents</div>
           <label>Theme <select id="set-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
           <label class="check"><input type="checkbox" id="set-spell" /> Spell check (English)</label>
           <hr />
@@ -175,21 +180,6 @@
       </section>
     </div>
 
-    <div class="modal" id="source-modal" hidden>
-      <div class="modal-card wide">
-        <div class="modal-head">
-          <strong>LaTeX source</strong>
-          <code id="source-title"></code>
-          <span class="muted small">Edit and apply to rebuild this file from LaTeX.</span>
-          <div class="spacer"></div>
-          <button class="text-btn" id="source-copy">Copy</button>
-          <button class="text-btn" id="source-apply">Apply changes</button>
-          <button class="icon-btn" data-close>✕</button>
-        </div>
-        <textarea id="source-text" spellcheck="false"></textarea>
-      </div>
-    </div>
-
     <div class="modal" id="help-modal" hidden>
       <div class="modal-card">
         <div class="modal-head">
@@ -215,10 +205,10 @@
           </ul>
           <h4>Images &amp; layout</h4>
           <ul>
-            <li>Misspelled words get a red underline; right-click one for suggestions or to add it to your dictionary. Theme (light / dark / system) and spell check are in the settings menu.</li>
+            <li>Misspelled words get a red underline; right-click one for suggestions or to add it to your dictionary. Words added to the document’s dictionary are kept with that document. The settings menu is split into this document (paper, font, class, accepted words) and all documents (theme, spell check on or off).</li>
             <li>Code blocks (<code>```</code>) and the LaTeX source view are syntax-coloured.</li>
             <li>Drag &amp; drop or paste images. Drag the image to move it, drag a corner to scale it, add a caption to make it a numbered figure.</li>
-            <li>Pages flow automatically like the compiled PDF. Everything is saved in this browser; use <em>Download</em> for <code>.tex</code> / <code>.zip</code>.</li>
+            <li>Pages flow automatically like the compiled PDF. Everything is saved in this browser; use <em>Save to disk</em> for <code>.tex</code> / <code>.zip</code> and <em>Export</em> for PDF or printing. The <em>Visual / Source</em> switch shows the LaTeX behind the current file.</li>
           </ul>
           <h4>Projects &amp; files</h4>
           <ul>

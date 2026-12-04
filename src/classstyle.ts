@@ -1,3 +1,6 @@
+import { theoremCounterCss } from './envs'
+import { parseLength } from './vspace'
+
 /*
  * How the document class and heading packages style titles and headings, so
  * the page looks like the compiled PDF: amsart's capitalised title and
@@ -28,8 +31,8 @@ const COUNTER_STYLE: Record<string, string> = { arabic: 'decimal', Roman: 'upper
 
 const CLASSES: Record<string, Profile> = {
   amsart: {
-    title: { upper: true, weight: 700, size: '1.2em' },
-    author: { upper: true, size: '0.9em' },
+    title: { upper: true, weight: 700, size: '1em' },
+    author: { upper: true, size: '0.84em' },
     section: { sc: true, weight: 400, align: 'center', size: '1em' },
     subsection: { weight: 700, size: '1em' },
     subsubsection: { italic: true, weight: 400, size: '1em' },
@@ -184,7 +187,7 @@ export function classStyleCss(preamble: string): string {
   }
   add(`${S} .doc-title`, p.title)
   // \maketitle's author line: the centered paragraph right after the title
-  add(`${S} .doc-title + p[style*="center"]`, p.author)
+  add(`${S} p[data-role="author"]`, p.author)
   add(`${S} h1:not([data-cmd="chapter"]):not([data-cmd="part"])`, p.section)
   add(`${S} h1[data-cmd="chapter"]`, p.chapter)
   add(`${S} h2`, p.subsection)
@@ -199,10 +202,17 @@ export function classStyleCss(preamble: string): string {
     rules.push(`#pages.numbered-sections .ProseMirror h2::before { content: ${roman ? `counter(subsec, ${c('subsection')}) '.'` : `counter(sec, ${c('section')}) ${sep} counter(subsec, ${c('subsection')})`}; }`)
     rules.push(`#pages.numbered-sections .ProseMirror h3::before { content: ${roman ? `counter(subsubsec, ${c('subsubsection')}) ')'` : `counter(sec, ${c('section')}) ${sep} counter(subsec, ${c('subsection')}) ${sep} counter(subsubsec, ${c('subsubsection')})`}; }`)
   }
+  rules.push(theoremCounterCss(preamble))
+  rules.push(bodyCss(preamble))
   return rules.join('\n')
 }
 
+let dateNote = false
+/** amsart and friends print \date as an unnumbered footnote on the first page */
+export const dateAsFootnote = () => dateNote
+
 export function applyClassStyle(preamble: string) {
+  dateNote = /\\documentclass(\[[^\]]*\])?\{ams(art|proc)\}/.test(preamble.replace(/(^|[^\\])%.*$/gm, '$1'))
   let el = document.getElementById('class-style')
   if (!el) {
     el = document.createElement('style')
@@ -210,4 +220,50 @@ export function applyClassStyle(preamble: string) {
     document.head.append(el)
   }
   el.textContent = classStyleCss(preamble)
+}
+
+/** the value of \setlength{\name}{…} or \name=… in the preamble */
+function lengthSetting(src: string, name: string): string | null {
+  const re = new RegExp(`\\\\setlength\\s*\\{?\\\\${name}\\}?\\s*\\{([^}]*)\\}|\\\\${name}\\s*=?\\s*(-?[\\d.]+\\s*[a-z]{2})`, 'g')
+  let v: string | null = null
+  for (const m of src.matchAll(re)) v = (m[1] ?? m[2]).trim()
+  return v
+}
+
+/**
+ * Paragraph layout as LaTeX sets it: indented paragraphs with no gap unless the
+ * preamble uses parskip or sets \parindent / \parskip; line spacing of the font size;
+ * display and list spacing of the class. Documents made here keep the app defaults.
+ */
+export function bodyCss(preamble: string): string {
+  const src = preamble.replace(/(^|[^\\])%.*$/gm, '$1')
+  if (!/\\documentclass/.test(src)) return ''
+  const S = '#pages .ProseMirror'
+  const cls = /\\documentclass(?:\[([^\]]*)\])?\{([^}]*)\}/.exec(src)
+  const size = Number(/(\d+)pt/.exec(cls?.[1] ?? '')?.[1] ?? 10)
+  const fontPx = (size * 96) / 72.27
+  const toCss = (v: string) => `${Math.round(parseLength(v, fontPx).px * 100) / 100}px`
+  const parskipPkg = /\\usepackage(\[[^\]]*\])?\{[^}]*\bparskip\b[^}]*\}/.test(src)
+  const indent = lengthSetting(src, 'parindent') ?? (parskipPkg ? '0pt' : size >= 12 ? '1.5em' : size === 11 ? '17pt' : '15pt')
+  const skip = lengthSetting(src, 'parskip') ?? (parskipPkg ? '0.5\\baselineskip' : '0pt')
+  const lh = size >= 12 ? 1.208 : size === 11 ? 1.236 : 1.2
+  const ams = /^ams(art|proc|book)$/.test(cls?.[2]?.trim() ?? '')
+  const r = [
+    // TeX shrinks interword glue (up to 1/9 em) to fit a word on a line; a little negative spacing does the same before justification
+    `${S} { line-height: ${lh}; word-spacing: -0.07em; }`,
+    `${S} p { margin: 0 0 ${skip.includes('baselineskip') ? `${parseLength(skip, 1).px * lh}em` : toCss(skip)}; text-indent: ${toCss(indent)}; min-height: ${lh}em; }`,
+    // LaTeX does not indent after headings and displays, in list items, centred text or at theorem heads
+    `${S} :is(h1, h2, h3, .doc-title, .vspace) + p, ${S} p[data-cont], ${S} li p, ${S} p[style*="center"], ${S} p[style*="right"], ${S} .env-body > p:first-child, ${S} p:has(> .raw-thm:first-child), ${S} p:has(> img.ProseMirror-separator:first-child + .raw-thm) { text-indent: 0; }`,
+    `${S} .math-display { margin: ${ams ? '0.45em' : '0.6em'} 0; padding-top: 0; padding-bottom: 0; }`,
+    `${S} ul, ${S} ol { padding-left: ${ams ? '3.1em' : '2.5em'}; margin: ${ams ? '0.4em 0' : '0.6em 0'}; }`,
+    `${S} li > p { margin: 0; }`,
+    `${S} li + li { margin-top: ${ams ? '0' : '0.55em'}; }`,
+  ]
+  if (ams) {
+    r.push(`${S} .doc-title { margin: 2em 0 0; line-height: 1.2; }`)
+    r.push(`${S} p[data-role="author"] { margin-top: 0.95em; margin-bottom: 0; }`)
+    r.push(`${S} p[data-role="author"] + p, ${S} p[data-role="date"] + p { margin-top: 2.6em !important; }`)
+    r.push(`${S} p[data-role="date"] { display: none; }`)
+  }
+  return r.join('\n')
 }

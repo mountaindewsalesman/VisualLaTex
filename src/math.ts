@@ -21,6 +21,13 @@ const MACROS: Record<string, string> = Object.fromEntries(
 const m1 = (def: string) => ({ def, args: 1 })
 const m2 = (def: string) => ({ def, args: 2 })
 export const PACKAGE_MACROS: Record<string, string | { def: string; args: number }> = {
+  // amsmath dots (\dots picks its form from context; low dots are the common case)
+  dots: '\\ldots',
+  dotsc: '\\ldots',
+  dotso: '\\ldots',
+  dotsb: '\\cdots',
+  dotsm: '\\cdots',
+  dotsi: '\\cdots',
   // physics
   abs: m1('\\left\\lvert #1\\right\\rvert'),
   norm: m1('\\left\\lVert #1\\right\\rVert'),

@@ -1,3 +1,4 @@
+import { parseTheorems } from './envs'
 import type { JSONContent } from '@tiptap/core'
 import { SIZES, type DocSettings } from './latex-export'
 
@@ -180,6 +181,8 @@ class Parser {
   blocks: JSONContent[] = []
   inlineBuf: JSONContent[] = []
   align: string | null = null
+  /** text that follows a display or list without a blank line continues the paragraph (no indent) */
+  cont = false
   meta: { title?: string; author?: string; date?: string }
 
   constructor(meta: Parser['meta']) {
@@ -195,7 +198,9 @@ class Parser {
     const lastT = buf[buf.length - 1]
     if (lastT && lastT.type === 'text') lastT.text = lastT.text!.replace(/\s+$/, '')
     if (buf.length) {
-      this.blocks.push({ type: 'paragraph', attrs: this.align ? { textAlign: this.align } : undefined, content: buf })
+      const attrs = { ...(this.align ? { textAlign: this.align } : {}), ...(this.cont ? { cont: true } : {}) }
+      this.blocks.push({ type: 'paragraph', attrs: Object.keys(attrs).length ? attrs : undefined, content: buf })
+      this.cont = false
     }
     this.inlineBuf = []
   }
@@ -203,6 +208,7 @@ class Parser {
   pushBlock(b: JSONContent) {
     this.flush()
     this.blocks.push(b)
+    this.cont = b.type === 'mathDisplay'
   }
 
   raw(latex: string, inlineOnly: boolean) {
@@ -295,8 +301,10 @@ class Parser {
       if (c === '\n') {
         const m = /^\n[ \t]*\n\s*/.exec(s.slice(i))
         if (m) {
-          if (!inlineOnly) this.flush()
-          else this.text(' ', st)
+          if (!inlineOnly) {
+            this.flush()
+            this.cont = false
+          } else this.text(' ', st)
           i += m[0].length
         } else {
           this.text(' ', st)
@@ -410,7 +418,9 @@ class Parser {
           this.label(readArg().trim(), inlineOnly)
           continue
         }
-        if ((name === 'vspace' || name === 'vspace*' || name === 'addvspace') && inlineOnly) {
+        const midParagraph = () => this.inlineBuf.some((n) => n.type !== 'text' || n.text!.trim())
+        if ((name === 'vspace' || name === 'vspace*' || name === 'addvspace') && (inlineOnly || midParagraph())) {
+          // inside a paragraph LaTeX adds the space after the current line; keep it in the text
           this.inlineBuf.push({ type: 'rawInline', attrs: { latex: grabArgs(1).latex } })
           continue
         }
@@ -436,6 +446,15 @@ class Parser {
           else this.raw(latex, false)
           continue
         }
+        if (theoremCmds.has(name)) {
+          // \problem, \sol[note]: starts the theorem with a run-in head, as \begin{problem} would
+          const opt = s[i] === '[' ? readOpt() : null
+          const latex = `\\${name}${opt !== null ? `[${opt}]` : ''}`
+          if (!inlineOnly) this.flush()
+          this.inlineBuf.push({ type: 'rawInline', attrs: { latex } })
+          while (i < s.length && /\s/.test(s[i])) i++
+          continue
+        }
         if (RAW_INLINE_CMDS.has(name.replace(/\*$/, '')) || macroNames.has(name)) {
           if (name === 'verb' || name === 'lstinline') {
             // \verb|x| style delimiters
@@ -453,6 +472,10 @@ class Parser {
           continue
         }
 
+        if (name === 'newline') {
+          if (inlineOnly || this.inlineBuf.length) this.inlineBuf.push({ type: 'hardBreak' })
+          continue
+        }
         if (name === '\\') {
           const opt = readOpt()
           const blank = this.inlineBuf.every((n) => n.type === 'text' && !n.text!.trim())
@@ -503,13 +526,15 @@ class Parser {
           continue
         }
         if (name === 'maketitle' && !inlineOnly) {
-          if (this.meta.title) this.pushBlock({ type: 'title', content: this.inlineTrim(this.meta.title, {}) })
+          // \maketitle stays \maketitle on export: the title, author and date blocks are marked as its parts
+          const noDate = this.meta.date !== undefined && this.meta.date.trim() === ''
+          this.pushBlock({ type: 'title', attrs: { maketitle: true, ...(noDate ? { nodate: true } : {}) }, content: this.inlineTrim(this.meta.title ?? '', {}) })
           if (this.meta.author)
-            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center' }, content: this.inline(this.meta.author.replace(/\\and/g, ', '), { size: '1.2em' }) })
+            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'author' }, content: this.inline(this.meta.author.replace(/\\and\b/g, ', '), {}) })
           if (this.meta.date !== undefined && this.meta.date.trim() !== '')
-            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center' }, content: this.inline(this.meta.date, {}) })
+            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'date' }, content: this.inline(this.meta.date, {}) })
           else if (this.meta.date === undefined)
-            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center' }, content: [{ type: 'rawInline', attrs: { latex: '\\today' } }] })
+            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'date' }, content: [{ type: 'rawInline', attrs: { latex: '\\today' } }] })
           continue
         }
         if (name === 'begin') {
@@ -518,6 +543,7 @@ class Parser {
           const body = s.slice(i, bodyEnd)
           i = after
           this.env(env, body, st, inlineOnly, s.slice(start, after))
+          if (!inlineOnly && !/^(document|center|flushleft|flushright|minipage|multicols)$/.test(env)) this.cont = true
           continue
         }
         if (name === 'end') {
@@ -530,7 +556,10 @@ class Parser {
           continue
         }
         if (name === 'par') {
-          if (!inlineOnly) this.flush()
+          if (!inlineOnly) {
+            this.flush()
+            this.cont = false
+          }
           continue
         }
         if ((name === 'hrule' || name === 'rule') && !inlineOnly) {
@@ -635,10 +664,8 @@ class Parser {
             continue
           }
           case 'footnote': {
-            const nodes = this.inline(readArg(), { ...st, size: '0.8em' })
-            this.text(' (', { ...st, size: '0.8em' })
-            this.inlineBuf.push(...nodes)
-            this.text(')', { ...st, size: '0.8em' })
+            readOpt()
+            this.inlineBuf.push({ type: 'footnote', attrs: { latex: readArg().trim() } })
             continue
           }
           case 'bfseries':
@@ -848,6 +875,7 @@ type Resolver = (name: string) => string | null
 let resolveImage: Resolver = () => null
 /** text-mode macros from the preamble (\newcommand…): kept verbatim when used */
 let macroNames = new Set<string>()
+let theoremCmds = new Set<string>()
 let macroArity = new Map<string, number>()
 let resolveInput: (name: string) => string = (n) => (/\.[a-z]+$/i.test(n) ? n : `${n}.tex`)
 
@@ -885,6 +913,8 @@ export interface ImportResult {
   title?: string
   /** the original preamble, when the source is not a Visual LaTeX export */
   preamble?: string
+  /** whatever followed \end{document}, kept verbatim */
+  trailer?: string
 }
 
 export interface ImportOptions {
@@ -913,12 +943,14 @@ export function fromLatex(source: string, opts: ImportOptions = {}): ImportResul
   if (/\\setcounter\{secnumdepth\}\{0\}/.test(src)) settings.numberSections = false
 
   const begin = src.indexOf('\\begin{document}')
-  const end = src.lastIndexOf('\\end{document}')
+  // LaTeX stops reading at the first \\end{document}; anything after it is ignored
+  const end = begin >= 0 ? src.indexOf('\\end{document}', begin) : -1
   const head = begin >= 0 ? src.slice(0, begin) : ''
   const body = begin >= 0 ? src.slice(begin + '\\begin{document}'.length, end >= 0 ? end : undefined) : src
 
   macroNames = new Set()
   macroArity = new Map()
+  theoremCmds = new Set(Object.keys(parseTheorems(`${opts.mainPreamble ?? ''}\n${head}`)))
   for (const pre of [opts.mainPreamble ?? '', head]) {
     for (const m of stripComments(pre).matchAll(/\\(?:re)?newcommand\*?\s*\{?\\([a-zA-Z]+)\}?\s*(?:\[(\d)\])?/g)) {
       macroNames.add(m[1])
@@ -950,5 +982,9 @@ export function fromLatex(source: string, opts: ImportOptions = {}): ImportResul
   const title = firstLine ?? meta.title?.replace(/\\[a-zA-Z]+|[{}]/g, '').trim()
   const rawBegin = source.indexOf('\\begin{document}')
   const preamble = rawBegin >= 0 && !firstLine && /\\documentclass/.test(source) ? source.slice(0, rawBegin).replace(/\s+$/, '') + '\n' : undefined
-  return { doc: { type: 'doc', content }, settings, title, preamble }
+  // text after \end{document} is ignored by LaTeX but kept, so exporting does not lose it
+  const rawEnd = rawBegin >= 0 ? source.indexOf('\\end{document}', rawBegin) : -1
+  const after = rawEnd >= 0 ? source.slice(rawEnd + '\\end{document}'.length) : ''
+  const trailer = after.trim() ? after.replace(/\s+$/, '') + '\n' : undefined
+  return { doc: { type: 'doc', content }, settings, title, preamble, trailer }
 }

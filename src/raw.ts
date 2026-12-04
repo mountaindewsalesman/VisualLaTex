@@ -2,7 +2,8 @@ import { Node, mergeAttributes, type Editor } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
 import { highlightHtml } from './highlight'
-import { envLabel, isTheoremLike, UPRIGHT } from './envs'
+import { parseLength } from './vspace'
+import { envLabel, isTheoremLike, theoremHeadHtml, theoremInfo, theorems } from './envs'
 
 /*
  * Generic LaTeX support, so packages work without a dedicated interface each:
@@ -44,15 +45,18 @@ export const EnvBlock = Node.create({
       const paint = () => {
         const env = current.attrs.env as string
         const base = env.replace(/\*$/, '')
+        const info = theoremInfo(env)
+        const thm = !!info || base === 'proof'
         dom.dataset.env = base
-        dom.classList.toggle('theorem', isTheoremLike(env))
-        dom.classList.toggle('upright', UPRIGHT.has(base) || !isTheoremLike(env))
+        dom.classList.toggle('theorem', thm)
+        dom.classList.toggle('upright', base === 'proof' || (info ? info.style !== 'plain' : !thm))
         dom.classList.toggle('proof', base === 'proof')
         const opt = /^\s*\[([^\]]*)\]/.exec(current.attrs.args ?? '')
         head.innerHTML = ''
         const name = document.createElement('span')
         name.className = 'env-name'
-        name.textContent = envLabel(env) + (opt ? ` (${opt[1]})` : '') + (isTheoremLike(env) ? '.' : '')
+        if (thm) name.innerHTML = theoremHeadHtml(env, opt?.[1])
+        else name.textContent = envLabel(env) + (opt ? ` (${opt[1]})` : '')
         const tag = document.createElement('code')
         tag.className = 'env-tag'
         tag.textContent = `\\begin{${env}}${current.attrs.args ?? ''}`
@@ -222,6 +226,13 @@ export function renderInlineCommand(latex: string): { html: string; kind: string
   const args = [...m[3].matchAll(/\{((?:[^{}]|\{[^{}]*\})*)\}/g)].map((a) => a[1])
   const opt = /\[([^\]]*)\]/.exec(m[2])?.[1]
   const a0 = args[0] ?? ''
+  // \problem, \sol[note]: a theorem environment started by its command (amsthm allows it)
+  if (m[1] in theorems && !args.length) return { html: theoremHeadHtml(m[1], opt), kind: 'thm' }
+  // \vspace inside a paragraph: space below the current line (a strut that deepens the line)
+  if (name === 'vspace' || name === 'addvspace') {
+    const px = Math.max(0, parseLength(a0, 16).px)
+    return { html: `<span class="vsp-strut" style="height: calc(1.2em + ${px.toFixed(1)}px)"></span>`, kind: 'vsp' }
+  }
   if (name === 'today') return { html: esc(new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })), kind: 'text' }
   if (name === 'label') return { html: `⌖ ${esc(a0)}`, kind: 'label' }
   if (/^(ref|eqref|autoref|cref|Cref|nameref|pageref|vref|cpageref)$/.test(name)) return { html: (name === 'eqref' ? `(${esc(a0)})` : `→ ${esc(a0)}`), kind: 'ref' }

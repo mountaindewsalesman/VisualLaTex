@@ -148,6 +148,9 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
 .menu.settings label { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 10px; font-size: 14px; }
 .menu.settings label.check { justify-content: flex-start; }
+.menu.settings label.stack { flex-direction: column; align-items: stretch; gap: 4px; }
+.menu.settings textarea { font: 13px var(--ui); resize: vertical; padding: 4px 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 0; }
+.menu-head { padding: 6px 10px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .menu select { font: inherit; padding: 3px 6px; border: 1px solid var(--line); }
 
 /* ---------------------------------------------------------------- toolbar */
@@ -225,18 +228,36 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 }
 #editor { position: relative; height: 100%; }
 #editor .ProseMirror {
+  overflow-x: clip; /* wide equations may reach into the margin, never past the paper */
   position: relative;
   min-height: 100%;
-  padding: var(--margin) var(--margin) 0;
+  padding: var(--margin) var(--margin-r, var(--margin)) 0 var(--margin-l, var(--margin));
   outline: none;
   line-height: 1.24;
   hyphens: auto;
   -webkit-hyphens: auto;
   word-wrap: break-word;
-  counter-reset: sec subsec subsubsec eq fig;
+  counter-reset: sec subsec subsubsec eq fig fn;
   caret-color: #000;
 }
 #pages:not(.measuring) .ProseMirror > .pb { margin-top: var(--pb) !important; }
+/* a paragraph split between pages: the space carrying its remaining lines over */
+.pgap { user-select: none; }
+.pgap > span { display: inline-block; width: 100%; vertical-align: top; }
+#pages.measuring .pgap { display: none; }
+/* footnotes at the bottom of each sheet (\footnote, amsart's date) */
+.footnotes { position: absolute; font-size: var(--fn-size, 0.833em); line-height: 1.2; text-align: justify; padding-top: var(--fn-skip, 1.1em); }
+.footnotes::before { content: ''; position: absolute; top: calc(var(--fn-skip, 1.1em) - 0.45em); left: 0; width: var(--fn-rule, 40%); border-top: 0.4pt solid currentColor; }
+.footnotes .fn { text-indent: var(--fn-indent, 1em); }
+.footnotes .fn + .fn { margin-top: 0.1em; }
+.footnotes .fn sup { font-size: 0.7em; margin-right: 0.1em; }
+.fn-measure { position: absolute; visibility: hidden; left: -9999px; top: 0; }
+.ProseMirror sup.fn-mark { cursor: pointer; font-size: 0.7em; line-height: 0; vertical-align: 0.6em; }
+.ProseMirror sup.fn-mark::before { counter-increment: fn; content: counter(fn); }
+.ProseMirror sup.fn-mark:hover, .ProseMirror sup.fn-mark.selected { color: var(--accent); outline: 1px solid var(--accent-line); }
+.fn-editor { position: fixed; z-index: 60; width: 360px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,0.15); padding: 6px; }
+.fn-editor textarea { width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 0; font: 14px var(--paper-font); color: var(--ink); background: var(--surface); padding: 6px; resize: vertical; outline: none; }
+.fn-editor-hint { font: 11px var(--ui); color: var(--muted); margin-top: 4px; }
 
 .ProseMirror > *:first-child { margin-top: 0; }
 .ProseMirror p { margin: 0 0 0.55em; text-align: justify; min-height: 1.24em; }
@@ -257,6 +278,7 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .tc-lower { text-transform: lowercase; }
 .tc-sc { font-variant: small-caps; }
 .numbered-sections .ProseMirror :is(h1, h2, h3)[data-star]::before { content: none !important; }
+.ProseMirror p[data-role="author"] { font-size: 1.2em; }
 .ProseMirror .doc-title { font-size: 1.728em; font-weight: 700; text-align: center; margin: 0.3em 0 0.6em; line-height: 1.2; }
 .ProseMirror ul, .ProseMirror ol { padding-left: 2.3em; margin: 0.3em 0 0.6em; }
 .ProseMirror ul { list-style: disc; }
@@ -356,8 +378,8 @@ math-field {
 }
 math-field::part(menu-toggle), math-field::part(virtual-keyboard-toggle) { display: none; }
 math-field::part(content) { padding: 0; }
-math-field::part(container) { min-height: 0; }
-.math-inline { display: inline-block; vertical-align: baseline; padding: 0 1px; }
+math-field::part(container) { min-height: 0; padding: 0; }
+.math-inline { display: inline-block; vertical-align: baseline; padding: 0; margin: -0.1em 0; /* like TeX, small sub/superscripts do not spread the lines */ }
 .math-inline math-field { display: inline-block; vertical-align: baseline; min-width: 0.6em; }
 .math-inline:hover { background: rgba(47, 91, 211, 0.06); }
 .math-inline.editing, .math-display.editing { background: rgba(47, 91, 211, 0.08); box-shadow: 0 0 0 1px rgba(47, 91, 211, 0.35); }
@@ -366,7 +388,9 @@ math-field::part(container) { min-height: 0; }
   position: relative; display: flex; justify-content: center; align-items: center;
   margin: 0.5em 0 0.9em; padding: 0.15em 2.8em; min-height: 1.6em;
 }
-.math-display math-field { display: block; width: auto; min-width: 2em; max-width: 100%; }
+.math-display math-field { display: block; width: auto; min-width: 2em; max-width: none; }
+/* wide equations stick out into the margin as in LaTeX rather than being cut off */
+.math-display math-field::part(container), .math-display math-field::part(content) { overflow: visible; }
 .math-display:hover { background: rgba(47, 91, 211, 0.04); }
 .math-display.numbered { counter-increment: eq; }
 .math-display.numbered::after { content: '(' counter(eq) ')'; position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
@@ -590,6 +614,23 @@ body.files-open #files-panel { display: flex; }
 .env-block.theorem:not(.upright) > .env-body { font-style: italic; }
 .env-body > :first-child { margin-top: 0.15em; }
 .env-block.proof > .env-body > :last-child::after { content: '∎'; float: right; font-style: normal; }
+/* theorems: amsthm's run-in head ("Theorem 1. The body…") */
+.ProseMirror .env-block.theorem { margin: var(--topsep, 0.75em) 0; }
+.env-block.theorem > .env-head { display: block; float: left; margin-right: 0.4em; position: static; }
+.env-block.theorem > .env-head .env-name { font-weight: 400; font-style: normal; }
+.env-block.theorem > .env-head .env-tag { position: absolute; right: 0; top: -1.3em; }
+.env-block.theorem > .env-body > :first-child { margin-top: 0; }
+.env-block.theorem > .env-body::after { content: ''; display: block; clear: both; }
+.thm-head b, .thm-head i { font-style: inherit; }
+.thm-head b { font-weight: 700; font-style: normal; }
+.thm-head i { font-style: italic; font-weight: 400; }
+.thm-num::before { content: ''; }
+/* \problem, \sol[…] used as commands: the head starts a new paragraph */
+.ProseMirror .raw-inline.raw-thm { background: none !important; border: 0 !important; padding: 0 !important; color: inherit !important; font: inherit !important; margin-right: 0.4em; }
+.ProseMirror .raw-inline.raw-vsp { background: none !important; border: 0 !important; padding: 0 !important; }
+.vsp-strut { display: inline-block; width: 0; vertical-align: top; }
+.ProseMirror .raw-inline.raw-vsp.selected { outline: 1px dashed var(--accent); padding: 0 2px !important; }
+#pages .ProseMirror p:is(:has(> .raw-thm:first-child), :has(> img.ProseMirror-separator:first-child + .raw-thm)) { margin-top: var(--topsep, 0.85em); }
 .env-block:not(.theorem) { border-left: 2px solid #d5dae5; padding-left: 0.8em; }
 .env-block:not(.theorem) > .env-head .env-name { font: 600 11px var(--ui); color: #8b93a7; letter-spacing: 0.03em; }
 
@@ -675,11 +716,11 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
 
 @media (max-width: 900px) {
   .brand { display: none; }
-  #source-btn { font-size: 0; gap: 0; }
 }
 
 /* ----------------------------------------------------------------- print */
 @media print {
+  .spell-error { text-decoration: none !important; }
   body { display: block; overflow: visible; background: #fff; height: auto; }
   .topbar, .toolbar, .drawer, .scrim, .modal, .toast, .slash-menu, .eq-num-toggle, .eq-grip, .figure-tools, .resize-handle, #files-panel, .ctx-menu { display: none !important; }
   .workspace { display: block; }
@@ -701,4 +742,5 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
   /* margins straddling a page break get truncated when printing: force the break instead */
   #pages:not(.measuring) .ProseMirror > .pb { break-before: page; margin-top: var(--margin) !important; }
   .ProseMirror > * { break-inside: avoid; }
+  .ProseMirror > p:has(.pgap) { break-inside: auto; orphans: 1; widows: 1; }
 }
