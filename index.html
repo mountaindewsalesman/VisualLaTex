@@ -42,11 +42,8 @@
       <div class="menu-wrap">
         <button class="text-btn primary" id="export-btn">Export ▾</button>
         <div class="menu" id="export-menu">
-          <button data-action="pdf">PDF…<small>matches the editor; close to, not exactly, LaTeX</small></button>
-          <button data-action="latex-pdf">PDF via LaTeX…<small>exact LaTeX output; page breaks may differ from the editor</small></button>
-          <button data-action="print">Print…</button>
-          <hr />
-          <button data-action="overleaf">Open in Overleaf ↗</button>
+          <button data-action="pdf">Export to PDF…<small>close to LaTeX's output, but not identical</small></button>
+          <button data-action="overleaf">Export to Overleaf ↗</button>
         </div>
       </div>
       <div class="menu-wrap">
@@ -181,20 +178,6 @@
       </section>
     </div>
 
-    <div class="modal" id="latex-modal" hidden>
-      <div class="modal-card wide">
-        <div class="modal-head">
-          <strong>PDF via LaTeX</strong>
-          <span class="muted small" id="latex-note"></span>
-          <div class="spacer"></div>
-          <button class="text-btn" id="latex-again">Compile again</button>
-          <button class="text-btn" id="latex-tab">Open PDF in new tab ↗</button>
-          <button class="icon-btn" data-close>✕</button>
-        </div>
-        <iframe name="latex-frame" id="latex-frame" title="LaTeX output"></iframe>
-      </div>
-    </div>
-
     <div class="modal" id="help-modal" hidden>
       <div class="modal-card">
         <div class="modal-head">
@@ -223,7 +206,7 @@
             <li>Misspelled words get a red underline; right-click one for suggestions or to add it to your dictionary. Words added to the document’s dictionary are kept with that document. The settings menu is split into this document (paper, font, class, accepted words) and all documents (theme, spell check on or off).</li>
             <li>Code blocks (<code>```</code>) and the LaTeX source view are syntax-coloured.</li>
             <li>Drag &amp; drop or paste images. Drag the image to move it, drag a corner to scale it, add a caption to make it a numbered figure.</li>
-            <li>Pages flow automatically like the compiled PDF. Everything is saved in this browser; use <em>Save to disk</em> for <code>.tex</code> / <code>.zip</code> and <em>Export</em> for PDF or printing. <em>PDF…</em> matches the editor; <em>PDF via LaTeX…</em> compiles with real LaTeX on texlive.net and shows a preview, exact but its page breaks may differ from the editor (images show as placeholders). The <em>Visual / Source</em> switch shows the LaTeX behind the current file.</li>
+            <li>Pages flow automatically like the compiled PDF. Everything is saved in this browser; use <em>Save to disk</em> for <code>.tex</code> / <code>.zip</code> and <em>Export</em> for a PDF (or printing) or Overleaf. The PDF matches the editor, which is close to LaTeX's output but not identical; <em>Export to Overleaf</em> compiles it with real LaTeX. The <em>Visual / Source</em> switch shows the LaTeX behind the current file.</li>
           </ul>
           <h4>Projects &amp; files</h4>
           <ul>

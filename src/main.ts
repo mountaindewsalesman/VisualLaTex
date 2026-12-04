@@ -30,7 +30,6 @@ import {
   newProject, projectText, projectToFiles, texFileSource, filesToProject, uniquePath, basename, dirname, extname,
   isImagePath, emptyDoc, MIME, type Project, type AssetData,
 } from './project'
-import { buildCompileForm, submitCompile, type CompileForm } from './texcompile'
 import { createFilePanel, projectResolvers } from './files'
 import { createLibrary, singleProjectZip, projectToVlx, safeName } from './library'
 import { WELCOME_FILES } from './welcome'
@@ -788,32 +787,14 @@ const onMenuAction = (e: Event) => {
     download(basename(path), texFileSource(project, path).tex, 'application/x-tex')
   } else if (a === 'download-zip') download(`${safeName(project.name)}.zip`, singleProjectZip(project, assets) as BlobPart, 'application/zip')
   else if (a === 'download-vlx') download(`${safeName(project.name)}.vlx`, projectToVlx(project, assets), 'application/json')
-  else if (a === 'pdf' || a === 'print') {
+  else if (a === 'pdf') {
     if (views.pages.hidden) openPath(project.main)
-    if (a === 'pdf') toast('Choose “Save as PDF” as the printer')
-    setTimeout(() => window.print(), a === 'pdf' ? 600 : 0)
+    toast('Choose “Save as PDF” as the printer')
+    setTimeout(() => window.print(), 600)
   } else if (a === 'overleaf') openInOverleaf()
-  else if (a === 'latex-pdf') compileWithLatex()
 }
 $('#save-menu').addEventListener('click', onMenuAction)
 $('#export-menu').addEventListener('click', onMenuAction)
-
-let latexForm: CompileForm | null = null
-function compileWithLatex() {
-  latexForm = buildCompileForm(projectToFiles(project, assets), project.main)
-  const notes = ['Compiled by pdflatex on texlive.net (your LaTeX is sent there).']
-  if (latexForm.placeholders.length) notes.push('Images show as placeholders; use Open in Overleaf for them.')
-  $('#latex-note').textContent = notes.join(' ')
-  if (latexForm.tooLarge) {
-    toast('Too large for texlive.net (1 MB) — use Open in Overleaf')
-    return
-  }
-  openModal('#latex-modal')
-  $<HTMLIFrameElement>('#latex-frame').srcdoc = '<p style="font:14px system-ui;color:#eee;padding:20px">Compiling with LaTeX…</p>'
-  submitCompile(latexForm, 'latex-frame')
-}
-$('#latex-again').addEventListener('click', () => compileWithLatex())
-$('#latex-tab').addEventListener('click', () => latexForm && submitCompile(latexForm, '_blank', 'pdf'))
 
 function openInOverleaf() {
   const files = projectToFiles(project, assets)
