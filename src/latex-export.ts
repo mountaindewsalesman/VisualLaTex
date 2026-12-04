@@ -73,6 +73,19 @@ export function cleanMath(latex: string): string {
 
 interface Ctx {
   images: { name: string; src: string }[]
+  /** folder of the main file: paths in \\includegraphics and \\input are relative to it */
+  baseDir: string
+}
+
+/** `path` as seen from `dir` (LaTeX resolves paths from the main file's folder). */
+export function relPath(path: string, dir: string): string {
+  if (!dir) return path
+  if (path.startsWith(dir + '/')) return path.slice(dir.length + 1)
+  const a = dir.split('/')
+  const b = path.split('/')
+  let i = 0
+  while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++
+  return [...a.slice(i).map(() => '..'), ...b.slice(i)].join('/')
 }
 
 function uniqueImageName(ctx: Ctx, src: string, name: string): string {
@@ -150,6 +163,13 @@ function inline(nodes: JSONContent[] | undefined, ctx: Ctx): string {
       case 'hardBreak':
         out += i === 0 ? '\\mbox{}\\\\\n' : '\\\\\n'
         break
+      case 'rawInline': {
+        const l = String(n.attrs?.latex ?? '')
+        const next = nodes[i + 1]
+        // a bare control word glued to following letters needs a terminator
+        out += l + (/\\[a-zA-Z]+$/.test(l) && next?.type === 'text' && /^[a-zA-Z]/.test(next.text ?? '') ? '{}' : '')
+        break
+      }
       default:
         out += inline(n.content, ctx)
     }
@@ -185,8 +205,9 @@ function blockBody(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       return `{\\LARGE\\bfseries ${inline(n.content, ctx)}\\par}`
     case 'heading': {
       const level = Math.min(3, Math.max(1, n.attrs?.level ?? 1))
-      const star = settings.numberSections ? '' : '*'
-      return `\\${HEADINGS[level - 1]}${star}{${inline(n.content, ctx)}}`
+      const star = settings.numberSections && !n.attrs?.star ? '' : '*'
+      const cmd = n.attrs?.cmd || HEADINGS[level - 1]
+      return `\\${cmd}${star}{${inline(n.content, ctx)}}${n.attrs?.label ? `\\label{${n.attrs.label}}` : ''}`
     }
     default:
       return block(n, ctx, settings)
@@ -208,7 +229,9 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       return blockBody(n, ctx, settings)
     case 'mathDisplay': {
       const tex = cleanMath(n.attrs?.latex ?? '')
-      if (n.attrs?.numbered) return `\\begin{equation}\n  ${tex}\n\\end{equation}`
+      const label = n.attrs?.label ? `\\label{${n.attrs.label}}` : ''
+      if (n.attrs?.numbered) return `\\begin{equation}${label}\n  ${tex}\n\\end{equation}`
+      if (label) return `\\begin{equation*}${label}\n  ${tex}\n\\end{equation*}`
       return `\\[\n  ${tex}\n\\]`
     }
     case 'bulletList':
@@ -234,19 +257,29 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       let file = (n.attrs?.file as string | undefined) || ''
       if (!file && n.attrs?.src) file = uniqueImageName(ctx, n.attrs.src, n.attrs?.name ?? 'image')
       if (!file) file = 'missing-image'
+      else if (n.attrs?.file) file = relPath(file, ctx.baseDir)
       const width = Number(n.attrs?.width ?? 0.6).toFixed(2)
       const align = n.attrs?.align ?? 'center'
       const placement = align === 'left' ? '\\raggedright' : align === 'right' ? '\\raggedleft' : '\\centering'
       const graphic = `\\includegraphics[width=${width}\\linewidth]{${file}}`
       const caption = (n.attrs?.caption ?? '').trim()
-      if (caption) {
-        return `\\begin{figure}[H]\n  ${placement}\n  ${graphic}\n  \\caption{${escapeText(caption)}}\n\\end{figure}`
+      const label = n.attrs?.label ? `\n  \\label{${n.attrs.label}}` : ''
+      if (caption || label) {
+        return `\\begin{figure}[H]\n  ${placement}\n  ${graphic}${caption ? `\n  \\caption{${escapeText(caption)}}` : ''}${label}\n\\end{figure}`
       }
       return `{${placement}\n${graphic}\\par}`
     }
     case 'include': {
-      const file = String(n.attrs?.file ?? '').replace(/\.tex$/, '')
-      return `\\input{${file}}`
+      const cmd = n.attrs?.cmd || 'input'
+      let file = relPath(String(n.attrs?.file ?? ''), ctx.baseDir)
+      if (cmd !== 'subfile') file = file.replace(/\.tex$/, '')
+      return `\\${cmd}{${file}}`
+    }
+    case 'rawBlock':
+      return String(n.attrs?.latex ?? '')
+    case 'envBlock': {
+      const env = n.attrs?.env || 'theorem'
+      return `\\begin{${env}}${n.attrs?.args ?? ''}\n${blocks(n.content, ctx, settings)}\n\\end{${env}}`
     }
     case 'table': {
       const rows = n.content ?? []
@@ -295,8 +328,8 @@ export interface LatexExport {
 }
 
 /** Body of a document (what goes between \\begin{document} and \\end{document}). */
-export function toLatexBody(doc: JSONContent, settings: DocSettings): LatexExport {
-  const ctx: Ctx = { images: [] }
+export function toLatexBody(doc: JSONContent, settings: DocSettings, baseDir = ''): LatexExport {
+  const ctx: Ctx = { images: [], baseDir }
   // trim trailing empty paragraphs (the editor always keeps one)
   const content = [...(doc.content ?? [])]
   while (content.length && content[content.length - 1].type === 'paragraph' && !content[content.length - 1].content?.length) content.pop()
@@ -315,8 +348,66 @@ const REQUIRED_PACKAGES: [string, string][] = [
   ['hyperref', '\\usepackage{hyperref}'],
 ]
 
-export function makePreamble(settings: DocSettings, title = '', custom?: string): string {
-  if (custom && custom.trim()) return mergePreamble(custom, settings)
+/** packages (and set-up lines) a document body needs beyond the basics */
+const PACKAGE_RULES: [RegExp, string, string][] = [
+  [/\\(dv|pdv|abs|norm|bra|ket|braket|ketbra|expval|mel|grad|curl|divergence|laplacian|vb|va|vu|Tr|tr|Res|order|eval|comm|acomm|qq)\b/, 'physics', '\\usepackage{physics}'],
+  [/\\(SI|si|num|qty|unit|ang|SIrange|numrange|qtyrange)\b/, 'siunitx', '\\usepackage{siunitx}'],
+  [/\\bm\b/, 'bm', '\\usepackage{bm}'],
+  [/\\(coloneqq|eqqcolon|Coloneqq|mathclap|mathllap|mathrlap|shortintertext|prescript|xmapsto|DeclarePairedDelimiter)\b/, 'mathtools', '\\usepackage{mathtools}'],
+  [/\\[bx]?cancel(to)?\b/, 'cancel', '\\usepackage{cancel}'],
+  [/\\(mathscr)\b/, 'mathrsfs', '\\usepackage{mathrsfs}'],
+  [/\\(mathbbm)\b/, 'bbm', '\\usepackage{bbm}'],
+  [/\\(textsc|hl)\b/, 'soul', '\\usepackage{soul}'],
+  [/\\begin\{(tikzpicture|tikzcd)\}/, 'tikz', '\\usepackage{tikz}'],
+  [/\\begin\{tikzcd\}/, 'tikz-cd', '\\usepackage{tikz-cd}'],
+  [/\\begin\{axis\}/, 'pgfplots', '\\usepackage{pgfplots}'],
+  [/\\begin\{algorithm\}/, 'algorithm', '\\usepackage{algorithm}'],
+  [/\\begin\{algorithmic\}/, 'algpseudocode', '\\usepackage{algpseudocode}'],
+  [/\\begin\{multicols\}/, 'multicol', '\\usepackage{multicol}'],
+  [/\\(cref|Cref)\b/, 'cleveref', '\\usepackage{cleveref}'],
+  [/\\(citep|citet)\b/, 'natbib', '\\usepackage{natbib}'],
+  [/\\(todo)\b/, 'todonotes', '\\usepackage{todonotes}'],
+  [/\\(ce|pu)\{/, 'mhchem', '\\usepackage[version=4]{mhchem}'],
+  [/\\(enquote)\b/, 'csquotes', '\\usepackage{csquotes}'],
+  [/\\begin\{(theorem|lemma|proof|definition|corollary|proposition|remark|example|claim|conjecture)\*?\}/, 'amsthm', '\\usepackage{amsthm}'],
+]
+const THEOREM_STYLE: Record<string, string> = { definition: 'definition', example: 'definition', exercise: 'definition', problem: 'definition', remark: 'remark', note: 'remark', notation: 'remark' }
+
+/** \\usepackage and \\newtheorem lines the body needs and `preamble` lacks */
+export function neededSetup(body: string, preamble = ''): string[] {
+  const loaded = new Set<string>()
+  for (const m of preamble.matchAll(/\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{([^}]*)\}/g)) m[1].split(',').forEach((x) => loaded.add(x.trim()))
+  const out: string[] = []
+  const imported = !!preamble.trim()
+  for (const [re, pkg, line] of PACKAGE_RULES) {
+    if (loaded.has(pkg) || !re.test(body)) continue
+    // never second-guess an imported bibliography or reference set-up
+    if (imported && ['natbib', 'cleveref', 'physics'].includes(pkg)) continue
+    if (pkg === 'amsthm' && loaded.has('ntheorem')) continue
+    if (pkg === 'tikz-cd' || pkg === 'pgfplots') if (!loaded.has('tikz')) loaded.add('tikz')
+    out.push(line)
+    loaded.add(pkg)
+  }
+  // theorem-like environments used but never declared
+  const declared = new Set([...preamble.matchAll(/\\(?:new|declare)theorem\*?\s*\{([^}]+)\}/g)].map((m) => m[1].trim()))
+  const used = new Set([...body.matchAll(/\\begin\{([a-zA-Z]+)\*?\}/g)].map((m) => m[1]))
+  const lines: Record<string, string[]> = { plain: [], definition: [], remark: [] }
+  for (const env of used) {
+    if (env === 'proof' || declared.has(env) || !THEOREM_ENVS.has(env)) continue
+    lines[THEOREM_STYLE[env] ?? 'plain'].push(`\\newtheorem{${env}}{${THEOREM_ENVS.get(env)}}`)
+  }
+  for (const style of ['plain', 'definition', 'remark']) if (lines[style].length) out.push(`\\theoremstyle{${style}}`, ...lines[style])
+  return out
+}
+const THEOREM_ENVS = new Map(Object.entries({
+  theorem: 'Theorem', lemma: 'Lemma', proposition: 'Proposition', corollary: 'Corollary', definition: 'Definition', remark: 'Remark',
+  example: 'Example', claim: 'Claim', conjecture: 'Conjecture', exercise: 'Exercise', note: 'Note', notation: 'Notation', problem: 'Problem',
+  fact: 'Fact', observation: 'Observation', assumption: 'Assumption', axiom: 'Axiom', hypothesis: 'Hypothesis', question: 'Question',
+}))
+
+export function makePreamble(settings: DocSettings, title = '', custom?: string, body = ''): string {
+  if (custom && custom.trim()) return mergePreamble(custom, settings, body)
+  const extra = neededSetup(body)
   const opts = [`${settings.fontSize}pt`, settings.paper === 'a4' ? 'a4paper' : 'letterpaper']
   return [
     `% ${title || 'Untitled'} — ${VLX_MARK}`,
@@ -332,12 +423,13 @@ export function makePreamble(settings: DocSettings, title = '', custom?: string)
     '\\usepackage{xcolor}',
     '\\usepackage{parskip}',
     '\\usepackage{hyperref}',
+    ...extra,
     ...(settings.numberSections ? [] : ['\\setcounter{secnumdepth}{0}']),
   ].join('\n')
 }
 
 /** Keeps an imported preamble, updating paper/size options and adding packages the editor needs. */
-export function mergePreamble(custom: string, settings: DocSettings): string {
+export function mergePreamble(custom: string, settings: DocSettings, body = ''): string {
   let out = custom.replace(/\s+$/, '')
   out = out.replace(/\\documentclass(?:\[([^\]]*)\])?\{([^}]*)\}/, (_m, opts: string | undefined, cls: string) => {
     const keep = (opts ?? '')
@@ -349,6 +441,7 @@ export function mergePreamble(custom: string, settings: DocSettings): string {
   const loaded = new Set<string>()
   for (const m of out.matchAll(/\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{([^}]*)\}/g)) m[1].split(',').forEach((x) => loaded.add(x.trim()))
   const missing = REQUIRED_PACKAGES.filter(([name]) => !loaded.has(name)).map(([, line]) => line)
+  missing.push(...neededSetup(body, out))
   if (!settings.numberSections && !/secnumdepth/.test(out)) missing.push('\\setcounter{secnumdepth}{0}')
   if (missing.length) out += `\n% added by Visual LaTeX\n${missing.join('\n')}`
   return out
@@ -356,7 +449,7 @@ export function mergePreamble(custom: string, settings: DocSettings): string {
 
 export function toLatex(doc: JSONContent, settings: DocSettings, title = '', customPreamble?: string): LatexExport {
   const { tex: body, images } = toLatexBody(doc, settings)
-  const tex = `${makePreamble(settings, title, customPreamble)}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`
+  const tex = `${makePreamble(settings, title, customPreamble, body)}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`
   return { tex, images }
 }
 

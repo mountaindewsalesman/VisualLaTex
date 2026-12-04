@@ -14,6 +14,67 @@ const MACROS: Record<string, string> = Object.fromEntries(
   Object.entries(MATH_ALIASES).map(([k, v]) => [k, v]),
 )
 
+/**
+ * Math macros of common packages (physics, mathtools, bm, siunitx, braket…),
+ * so equations from real projects render without per-package code.
+ */
+const m1 = (def: string) => ({ def, args: 1 })
+const m2 = (def: string) => ({ def, args: 2 })
+export const PACKAGE_MACROS: Record<string, string | { def: string; args: number }> = {
+  // physics
+  abs: m1('\\left\\lvert #1\\right\\rvert'),
+  norm: m1('\\left\\lVert #1\\right\\rVert'),
+  bra: m1('\\left\\langle #1\\right\\rvert'),
+  ket: m1('\\left\\lvert #1\\right\\rangle'),
+  braket: m2('\\left\\langle #1\\middle\\vert #2\\right\\rangle'),
+  ketbra: m2('\\left\\lvert #1\\right\\rangle\\!\\left\\langle #2\\right\\rvert'),
+  expval: m1('\\left\\langle #1\\right\\rangle'),
+  dv: m2('\\frac{\\mathrm{d}#1}{\\mathrm{d}#2}'),
+  pdv: m2('\\frac{\\partial #1}{\\partial #2}'),
+  comm: m2('\\left[#1,#2\\right]'),
+  order: m1('\\mathcal{O}\\left(#1\\right)'),
+  vb: m1('\\mathbf{#1}'),
+  va: m1('\\vec{#1}'),
+  vu: m1('\\hat{\\mathbf{#1}}'),
+  grad: '\\nabla',
+  curl: '\\nabla\\times',
+  divergence: '\\nabla\\cdot',
+  laplacian: '\\nabla^2',
+  Tr: '\\operatorname{Tr}',
+  tr: '\\operatorname{tr}',
+  rank: '\\operatorname{rank}',
+  Res: '\\operatorname{Res}',
+  qq: m1('\\quad\\text{#1}\\quad'),
+  // bm, mathtools, bbm
+  bm: m1('\\boldsymbol{#1}'),
+  coloneqq: '\\mathrel{:=}',
+  eqqcolon: '\\mathrel{=:}',
+  Coloneqq: '\\mathrel{::=}',
+  mathclap: m1('#1'),
+  mathllap: m1('#1'),
+  mathrlap: m1('#1'),
+  mathbbm: m1('\\mathbb{#1}'),
+  // siunitx
+  SI: m2('#1\\,\\mathrm{#2}'),
+  qty: m2('#1\\,\\mathrm{#2}'),
+  si: m1('\\mathrm{#1}'),
+  unit: m1('\\mathrm{#1}'),
+  num: m1('#1'),
+  ang: m1('#1^{\\circ}'),
+  meter: 'm', metre: 'm', second: 's', kilogram: 'kg', gram: 'g', ampere: 'A', kelvin: 'K', mole: 'mol', newton: 'N',
+  joule: 'J', watt: 'W', pascal: 'Pa', hertz: 'Hz', volt: 'V', ohm: '\\Omega', coulomb: 'C', tesla: 'T', liter: 'L', litre: 'L',
+  electronvolt: 'eV', kilo: 'k', mega: 'M', giga: 'G', milli: 'm', micro: '\\mu{}', nano: 'n', per: '/', squared: '^2', cubed: '^3',
+  celsius: '^{\\circ}C', degreeCelsius: '^{\\circ}C',
+  // misc
+  R: '\\mathbb{R}',
+  N: '\\mathbb{N}',
+  Z: '\\mathbb{Z}',
+  Q: '\\mathbb{Q}',
+  C: '\\mathbb{C}',
+  ce: m1('\\mathrm{#1}'),
+  E: '\\mathbb{E}',
+}
+
 /** Macros defined in the project's preamble (\\newcommand…), shown live in equations. */
 let projectMacros: Record<string, any> = {}
 export function setMathMacros(m: Record<string, any>) {
@@ -25,7 +86,7 @@ function configureMathfield(mf: MathfieldElement) {
   mf.smartFence = true
   mf.smartSuperscript = true
   mf.popoverPolicy = 'auto'
-  mf.macros = { ...mf.macros, ...MACROS, ...projectMacros }
+  mf.macros = { ...mf.macros, ...PACKAGE_MACROS, ...MACROS, ...projectMacros }
   mf.inlineShortcuts = {
     ...mf.inlineShortcuts,
     infinity: '\\infty',
@@ -507,7 +568,7 @@ export const MathDisplay = Node.create({
   // handle on the left makes it draggable on demand.
   draggable: false,
   addAttributes() {
-    return { latex: { default: '' }, numbered: { default: false } }
+    return { latex: { default: '' }, numbered: { default: false }, label: { default: null } }
   },
   parseHTML() {
     return [

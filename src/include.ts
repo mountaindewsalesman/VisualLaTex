@@ -19,7 +19,7 @@ export const Include = Node.create({
   selectable: true,
   draggable: true,
   addAttributes() {
-    return { file: { default: '' } }
+    return { file: { default: '' }, cmd: { default: 'input' } }
   },
   parseHTML() {
     return [{ tag: 'div[data-include]', getAttrs: (el) => ({ file: (el as HTMLElement).dataset.file ?? '' }) }]

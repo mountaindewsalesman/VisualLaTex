@@ -18,6 +18,10 @@ export const assetHooks = {
   addImage: async (_file: File): Promise<string | null> => null,
   /** data URL of a project file, if it can be shown */
   resolve: (_path: string): string | null => null,
+  /** for files that need converting first (PDF graphics): a promise of an image URL */
+  render: (_path: string): Promise<string | null> | null => null,
+  /** moves an image that is not yet a project file (pasted, legacy) into the project */
+  adopt: async (_src: string, _name: string): Promise<string | null> => null,
 }
 
 /** Figures re-read their image when project files change. */
@@ -144,8 +148,25 @@ function makeFigureView({ node, editor, getPos }: { node: PMNode; editor: Editor
 
   dom.append(frame, caption)
 
+  let rendered: { file: string; url: string } | null = null
   const apply = (n: PMNode) => {
-    const src = figureSrc(n.attrs)
+    const file = n.attrs.file as string
+    let src = figureSrc(n.attrs)
+    if (file && !assetHooks.resolve(file)) {
+      if (rendered?.file === file) src = rendered.url
+      else {
+        const pending = assetHooks.render(file)
+        if (pending) {
+          dom.classList.add('rendering')
+          pending.then((url) => {
+            dom.classList.remove('rendering')
+            if (!url || current.attrs.file !== file) return
+            rendered = { file, url }
+            img.src = url
+          })
+        }
+      }
+    }
     if (img.getAttribute('src') !== src) img.src = src
     dom.title = n.attrs.file ?? ''
     frame.style.width = `${(n.attrs.width * 100).toFixed(1)}%`
@@ -232,6 +253,7 @@ export const Figure = Node.create({
       width: { default: 0.6 },
       align: { default: 'center' },
       caption: { default: '' },
+      label: { default: null },
     }
   },
   parseHTML() {
@@ -267,6 +289,27 @@ export const Figure = Node.create({
     return [
       new Plugin({
         key: new PluginKey('figureFiles'),
+        view: () => {
+          const busy = new Set<string>()
+          return {
+            update(view) {
+              // images that are not project files yet (pasted from a web page, old documents) move into the project
+              view.state.doc.descendants((node) => {
+                if (node.type.name !== 'figure' || node.attrs.file || !node.attrs.src || busy.has(node.attrs.src)) return
+                const src = node.attrs.src as string
+                busy.add(src)
+                assetHooks.adopt(src, node.attrs.name || 'image').then((path) => {
+                  if (!path) return
+                  let tr = view.state.tr
+                  view.state.doc.descendants((n, pos) => {
+                    if (n.type.name === 'figure' && n.attrs.src === src && !n.attrs.file) tr = tr.setNodeMarkup(pos, undefined, { ...n.attrs, file: path, src: '', name: path.split('/').pop() })
+                  })
+                  if (tr.docChanged) view.dispatch(tr.setMeta('addToHistory', false))
+                })
+              })
+            },
+          }
+        },
         props: {
           handleDrop(view, event, _slice, moved) {
             if (moved) return false

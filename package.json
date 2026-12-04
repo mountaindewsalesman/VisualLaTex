@@ -41,7 +41,8 @@
     "idb-keyval": "^6.3.0",
     "lowlight": "^3.3.0",
     "mathlive": "^0.111.4",
-    "nspell": "^2.1.5"
+    "nspell": "^2.1.5",
+    "pdfjs-dist": "^6.5.438"
   },
   "private": true,
   "type": "module"

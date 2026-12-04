@@ -7,6 +7,9 @@ import TextAlign from '@tiptap/extension-text-align'
 import { TableKit } from '@tiptap/extension-table'
 import { Placeholder } from '@tiptap/extensions'
 
+import { pdfFirstPageImage, renderPdfInto } from './pdf'
+import { EnvBlock, RawBlock, RawInline } from './raw'
+import { setEnvNamesFromPreamble } from './envs'
 import { SpellCheck, spellEnabled, setSpellEnabled } from './spell'
 import { codeEditor, languageFor, lowlight } from './highlight'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
@@ -116,6 +119,19 @@ function includeSubfile() {
   insertInclude(path)
 }
 
+/** attributes that keep imported LaTeX details (\\label, \\chapter, \\section*) */
+const LatexAttrs = Extension.create({
+  name: 'latexAttrs',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['heading'],
+        attributes: { label: { default: null }, cmd: { default: null }, star: { default: null } },
+      },
+    ]
+  },
+})
+
 const editor = new Editor({
   element: $('#editor'),
   extensions: [
@@ -150,6 +166,10 @@ const editor = new Editor({
     AppKeys,
     paginationExtension(pagination),
     SpellCheck,
+    LatexAttrs,
+    EnvBlock,
+    RawBlock,
+    RawInline,
   ],
   editorProps: { attributes: { spellcheck: 'false' } },
 })
@@ -185,6 +205,24 @@ assetHooks.resolve = (path) => {
   const meta = project.assets[path]
   return meta && meta.mime.startsWith('image/') ? (assets[path] ?? null) : null
 }
+assetHooks.render = (path) => {
+  const meta = project.assets[path]
+  if (meta?.mime === 'application/pdf' && assets[path]) return pdfFirstPageImage(`${project.id}:${path}`, assets[path])
+  return null
+}
+assetHooks.adopt = async (src, name) => {
+  try {
+    const res = await fetch(src)
+    if (!res.ok) return null
+    const blob = await res.blob()
+    if (!blob.type.startsWith('image/')) return null
+    const clean = (name.split(/[/?#]/).filter(Boolean).pop() || 'image').replace(/\.[^.]*$/, '')
+    return await assetHooks.addImage(new File([blob], `${clean}.${MIME_EXT[blob.type] ?? 'png'}`, { type: blob.type }))
+  } catch {
+    return null // e.g. a web image that does not allow copying
+  }
+}
+const MIME_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/webp': 'webp' }
 assetHooks.addImage = async (file) => {
   const ext = extname(file.name) || Object.entries(MIME).find(([, m]) => m === file.type)?.[0] || 'png'
   const stem = (file.name.replace(/\.[^.]+$/, '') || 'image').replace(/[^\w-]+/g, '-')
@@ -210,6 +248,7 @@ includeHooks.open = (path) => {
 }
 includeHooks.outline = (path) => {
   const f = project.files[path]
+  if (f?.kind === 'text') return [...f.text.matchAll(/\\(?:chapter|section|subsection)\*?\{([^}]*)\}/g)].slice(0, 6).map((m) => m[1])
   if (!f || f.kind !== 'tex') return []
   return (f.content.content ?? [])
     .filter((n) => n.type === 'heading' || n.type === 'title')
@@ -353,13 +392,27 @@ function showAsset(path: string) {
   $('#asset-path').textContent = path
   $('#asset-info').textContent = `${meta.mime} · ${(meta.size / 1024).toFixed(meta.size > 102400 ? 0 : 1)} KB`
   const img = $<HTMLImageElement>('#asset-img')
-  const viewable = meta.mime.startsWith('image/') && !!assets[path]
-  img.hidden = !viewable
-  $('#asset-none').hidden = viewable
-  if (viewable) img.src = assets[path]
+  const pdfBox = $('#asset-pdf')
+  const video = $<HTMLVideoElement>('#asset-video')
+  const audio = $<HTMLAudioElement>('#asset-audio')
+  const data = assets[path]
+  const kind = !data ? 'none' : meta.mime.startsWith('image/') ? 'image' : meta.mime === 'application/pdf' ? 'pdf' : meta.mime.startsWith('video/') ? 'video' : meta.mime.startsWith('audio/') ? 'audio' : 'none'
+  img.hidden = kind !== 'image'
+  pdfBox.hidden = kind !== 'pdf'
+  video.hidden = kind !== 'video'
+  audio.hidden = kind !== 'audio'
+  $('#asset-none').hidden = kind !== 'none'
+  $('#asset-stage-wrap')?.classList.toggle('pdf', kind === 'pdf')
+  if (kind === 'image') img.src = data
+  if (kind === 'video') video.src = data
+  else video.removeAttribute('src')
+  if (kind === 'audio') audio.src = data
+  else audio.removeAttribute('src')
+  if (kind === 'pdf') renderPdfInto(pdfBox, data, () => previewPath === path && !views.asset.hidden)
+  else pdfBox.innerHTML = ''
   const target = project.files[active]?.kind === 'tex' ? active : project.main
   const ins = $<HTMLButtonElement>('#asset-insert')
-  ins.disabled = !isImagePath(path)
+  ins.disabled = !isImagePath(path) && extname(path) !== 'pdf'
   ins.textContent = `Insert into ${basename(target)}`
   showView('asset')
 }
@@ -376,6 +429,47 @@ $<HTMLTextAreaElement>('#text-editor').addEventListener('input', (e) => {
   scheduleSave()
 })
 
+/** the main file's preamble, whether it is edited visually or as source */
+function mainPreamble(p: Project = project): string {
+  const f = p.files[p.main]
+  if (f?.kind === 'text') {
+    const i = f.text.indexOf('\\begin{document}')
+    return i >= 0 ? f.text.slice(0, i) : ''
+  }
+  return p.preamble ?? ''
+}
+
+/** switch a .tex file between the visual editor and LaTeX source */
+function setTexMode(path: string, mode: 'visual' | 'source') {
+  syncActive()
+  const f = project.files[path]
+  if (!f) return
+  if (mode === 'source' && f.kind === 'tex') {
+    project.files[path] = { kind: 'text', text: texFileSource(project, path).tex }
+  } else if (mode === 'visual' && f.kind === 'text') {
+    const isMain = path === project.main
+    const r = fromLatex(f.text, { ...projectResolvers(project, dirname(project.main)), mainPreamble: isMain ? undefined : mainPreamble() })
+    project.files[path] = { kind: 'tex', content: r.doc, ...(!isMain && r.preamble ? { preamble: r.preamble } : {}) }
+    if (isMain) {
+      project.preamble = r.preamble
+      settings = { ...settings, ...r.settings }
+      applySettings()
+    }
+  } else return
+  if (path === project.main) {
+    setMathMacros(parseMacros(mainPreamble()))
+    setEnvNamesFromPreamble(mainPreamble())
+  }
+  commit()
+  active = ''
+  openPath(path)
+  refreshIncludes()
+}
+$('#mode-toggle').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest('button')
+  if (b?.dataset.mode) setTexMode(active, b.dataset.mode as 'visual' | 'source')
+})
+
 async function updateChrome() {
   const chip = $('#file-chip')
   const single = Object.keys(project.files).length === 1 && active === 'main.tex'
@@ -383,6 +477,11 @@ async function updateChrome() {
   chip.hidden = single
   chip.classList.toggle('is-main', active === project.main)
   chip.title = active === project.main ? 'Main file' : 'Sub-file'
+  const isTex = extname(active) === 'tex' && !!project.files[active]
+  const modeEl = $('#mode-toggle')
+  modeEl.hidden = !isTex
+  const mode = project.files[active]?.kind === 'text' ? 'source' : 'visual'
+  modeEl.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode))
   const chain = folderChain(await listFolders(), project.folderId)
   $('#doc-path').textContent = chain.map((f) => f.name + ' /').join(' ')
 }
@@ -394,11 +493,12 @@ async function openProject(id: string) {
   project = p
   assets = await loadAssets(id)
   settings = { ...DEFAULT_SETTINGS, ...p.settings }
-  setMathMacros(p.preamble ? parseMacros(p.preamble) : {})
+  setMathMacros(parseMacros(mainPreamble(p)))
   nameInput.value = p.name
   document.title = `${p.name} — Visual LaTeX`
   applySettings()
-  active = p.main in p.files && p.files[p.main].kind === 'tex' ? p.main : (Object.keys(p.files).find((k) => p.files[k].kind === 'tex') ?? 'main.tex')
+  setEnvNamesFromPreamble(mainPreamble(p))
+  active = p.main in p.files ? p.main : (Object.keys(p.files).find((k) => p.files[k].kind === 'tex') ?? 'main.tex')
   if (!(active in p.files)) p.files[active] = { kind: 'tex', content: emptyDoc() }
   showView('pages')
   loadIntoEditor((p.files[active] as { content: JSONContent }).content)
@@ -716,7 +816,14 @@ themeSel.addEventListener('change', () => {
   localStorage.setItem('vlx:theme', themeSel.value)
   applyTheme()
 })
-darkQuery.addEventListener('change', applyTheme)
+// Printing makes browsers report a light colour scheme; don't flip the UI for it.
+darkQuery.addEventListener('change', () => {
+  if (printing || window.matchMedia('print').matches) return
+  setTimeout(() => {
+    if (!printing && !window.matchMedia('print').matches) applyTheme()
+  }, 250)
+})
+window.addEventListener('afterprint', () => setTimeout(applyTheme, 300))
 applyTheme()
 const spellBox = $<HTMLInputElement>('#set-spell')
 spellBox.checked = spellEnabled()

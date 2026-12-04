@@ -57,6 +57,15 @@ const SYMBOLS: Record<string, string> = {
   aa: 'å',
 }
 
+/** environments kept verbatim: drawings, algorithms, bibliographies… */
+const RAW_ENVS = new Set(['tikzpicture', 'tikzcd', 'circuitikz', 'pgfpicture', 'axis', 'scope', 'forest', 'picture', 'pspicture', 'xy', 'algorithm', 'algorithmic', 'algorithm2e', 'algorithmicx', 'thebibliography', 'filecontents', 'filecontents*', 'comment', 'tabu', 'tblr', 'longtblr', 'NiceTabular', 'NiceMatrix', 'chemfig', 'mdframed', 'frame', 'columns', 'overpic', 'asy', 'asydef', 'pycode', 'sagesilent', 'minted', 'tcblisting'])
+/** environments whose body simply flows into the document */
+const TRANSPARENT_ENVS = new Set(['minipage', 'multicols', 'multicols*', 'spacing', 'singlespace', 'onehalfspace', 'doublespace', 'adjustwidth', 'sloppypar', 'landscape', 'subfigure', 'subtable', 'small', 'footnotesize', 'scriptsize', 'tiny', 'large', 'Large', 'LARGE', 'huge', 'Huge', 'normalsize', 'samepage', 'otherlanguage', 'otherlanguage*', 'english', 'raggedright', 'RaggedRight', 'flushleft', 'linenumbers', 'refsection', 'titlepage', 'parcolumns', 'paracol', 'wrapfigure'])
+/** block commands kept verbatim where they appear */
+const RAW_BLOCK_CMDS = new Set(['tableofcontents', 'listoffigures', 'listoftables', 'printbibliography', 'bibliography', 'bibliographystyle', 'appendix', 'printindex', 'printglossaries', 'printglossary', 'frontmatter', 'mainmatter', 'backmatter', 'addbibresource', 'newtheorem', 'theoremstyle', 'pagenumbering', 'setcounter', 'addtocounter', 'pagestyle', 'thispagestyle', 'newgeometry', 'restoregeometry', 'twocolumn', 'onecolumn', 'renewcommand', 'newcommand', 'DeclareMathOperator', 'numberwithin', 'counterwithin', 'setlength', 'addtolength', 'vspace', 'vspace*', 'vfill', 'bigskip', 'medskip', 'smallskip', 'hypersetup', 'captionsetup', 'includeonly', 'nocite', 'makeindex', 'makeglossaries', 'lstset', 'definecolor', 'linespread', 'onehalfspacing', 'doublespacing', 'singlespacing'])
+/** inline commands kept verbatim (and rendered by the rawInline node) */
+const RAW_INLINE_CMDS = new Set(['ref', 'eqref', 'autoref', 'cref', 'Cref', 'nameref', 'pageref', 'vref', 'cpageref', 'cite', 'citep', 'citet', 'parencite', 'textcite', 'autocite', 'footcite', 'citeauthor', 'citeyear', 'nocite', 'Cite', 'SI', 'si', 'num', 'qty', 'unit', 'ang', 'textsc', 'hl', 'highlight', 'todo', 'gls', 'glspl', 'Gls', 'acrshort', 'acrlong', 'acrfull', 'ac', 'acp', 'index', 'footnotemark', 'footnotetext', 'textsuperscript', 'textsubscript', 'mbox', 'makebox', 'fbox', 'framebox', 'colorbox', 'fcolorbox', 'raisebox', 'phantom', 'hphantom', 'vphantom', 'ensuremath', 'enquote', 'foreignlanguage', 'verb', 'lstinline', 'mintinline', 'cancel', 'hyperref', 'hypertarget', 'hyperlink', 'marginpar', 'sout', 'xout', 'uline', 'uuline', 'uwave', 'dashuline', 'dotuline', 'circled', 'textcircled', 'qrcode', 'faIcon', 'icon', 'today', 'thepage', 'pageref', 'chemfig', 'ce', 'pu'])
+
 const IGNORE_WITH_ARG = new Set(['label', 'vspace', 'vspace*', 'hspace', 'hspace*', 'pagestyle', 'thispagestyle', 'setcounter', 'addtocounter', 'bibliographystyle', 'bibliography', 'usepackage', 'documentclass', 'setlength', 'addcontentsline', 'newcommand', 'renewcommand', 'geometry', 'hypersetup', 'graphicspath', 'linespread', 'setstretch', 'fontsize', 'definecolor'])
 const IGNORE = new Set(['noindent', 'indent', 'centering', 'raggedright', 'raggedleft', 'medskip', 'bigskip', 'smallskip', 'maketitle', 'tableofcontents', 'listoffigures', 'listoftables', 'normalfont', 'rmfamily', 'sffamily', 'ttfamily', 'upshape', 'mdseries', 'selectfont', 'hfill', 'vfill', 'protect', 'relax', 'null', 'appendix', 'frontmatter', 'mainmatter', 'backmatter', 'hline', 'toprule', 'midrule', 'bottomrule', 'nolinebreak', 'linebreak', 'sloppy', 'clearpage', 'cleardoublepage', 'FloatBarrier', 'onehalfspacing', 'doublespacing', 'singlespacing'])
 
@@ -192,6 +201,23 @@ class Parser {
   pushBlock(b: JSONContent) {
     this.flush()
     this.blocks.push(b)
+  }
+
+  raw(latex: string, inlineOnly: boolean) {
+    if (inlineOnly) this.inlineBuf.push({ type: 'rawInline', attrs: { latex } })
+    else this.pushBlock({ type: 'rawBlock', attrs: { latex } })
+  }
+
+  /** \label right after a heading, figure or equation belongs to it */
+  label(key: string, inlineOnly: boolean) {
+    const last = this.blocks[this.blocks.length - 1]
+    const onlySpace = this.inlineBuf.every((n) => n.type === 'text' && !n.text!.trim())
+    if (!inlineOnly && onlySpace && last && ['heading', 'figure', 'mathDisplay'].includes(last.type!) && !last.attrs?.label) {
+      last.attrs = { ...(last.attrs ?? {}), label: key }
+      this.inlineBuf = []
+      return
+    }
+    this.inlineBuf.push({ type: 'rawInline', attrs: { latex: `\\label{${key}}` } })
   }
 
   text(t: string, st: Style) {
@@ -344,6 +370,7 @@ class Parser {
           i++
           continue
         }
+        const start = i
         let name = m[1]
         i += m[0].length
         if (name.endsWith('*') && !['section*', 'subsection*', 'subsubsection*', 'chapter*', 'vspace*', 'hspace*', 'paragraph*'].includes(name)) {
@@ -352,9 +379,63 @@ class Parser {
         }
         const bare = name.replace(/\*$/, '')
         // TeX swallows the spaces after a control word
+        let swallowed = false
         if (/^[a-zA-Z]/.test(name)) {
           const sp = /^[ \t]*(\n(?![ \t]*\n))?[ \t]*/.exec(s.slice(i))
           if (sp) i += sp[0].length
+          swallowed = !!sp?.[0]
+        }
+        /** reads the [..] and {..} arguments that directly follow, returns the verbatim command */
+        const grabArgs = (maxArgs = 9) => {
+          let n = 0
+          for (;;) {
+            let j = i
+            while (j < s.length && /[ \t]/.test(s[j])) j++
+            if (s[j] === '[' && n === 0) {
+              i = matchClose(s, j, '[', ']') + 1
+              continue
+            }
+            if (s[j] === '{' && n < maxArgs) {
+              i = matchClose(s, j) + 1
+              n++
+              continue
+            }
+            break
+          }
+          return { latex: s.slice(start, i).replace(/\s+$/, ''), args: n }
+        }
+        if (name === 'label') {
+          this.label(readArg().trim(), inlineOnly)
+          continue
+        }
+        if (RAW_BLOCK_CMDS.has(name) && !inlineOnly) {
+          const { latex } = grabArgs(name === 'newcommand' || name === 'renewcommand' ? 2 : name === 'setcounter' || name === 'setlength' || name === 'addtocounter' || name === 'newtheorem' || name === 'definecolor' ? 3 : 2)
+          // group consecutive set-up commands into one block
+          const last = this.blocks[this.blocks.length - 1]
+          const blankBuf = this.inlineBuf.every((n) => n.type === 'text' && !n.text!.trim())
+          if (last?.type === 'rawBlock' && blankBuf && !/\\(tableofcontents|printbibliography|list|appendix|frontmatter|mainmatter|backmatter)/.test(latex + last.attrs!.latex))
+          {
+            last.attrs = { latex: `${last.attrs!.latex}\n${latex}` }
+            this.inlineBuf = []
+          }
+          else this.raw(latex, false)
+          continue
+        }
+        if (RAW_INLINE_CMDS.has(name.replace(/\*$/, '')) || macroNames.has(name)) {
+          if (name === 'verb' || name === 'lstinline') {
+            // \verb|x| style delimiters
+            const d = s[i] === '[' ? null : s[i]
+            if (d && d !== '{') {
+              const e2 = s.indexOf(d, i + 1)
+              i = e2 < 0 ? s.length : e2 + 1
+              this.inlineBuf.push({ type: 'rawInline', attrs: { latex: s.slice(start, i) } })
+              continue
+            }
+          }
+          const { latex, args } = grabArgs(name === 'SI' || name === 'qty' || name === 'colorbox' || name === 'hyperref' || name === 'href' || name === 'raisebox' ? 2 : name === 'fcolorbox' ? 3 : macroArity.get(name) ?? 1)
+          this.inlineBuf.push({ type: 'rawInline', attrs: { latex } })
+          if (!args && swallowed) this.text(' ', st)
+          continue
         }
 
         if (name === '\\') {
@@ -385,10 +466,13 @@ class Parser {
           continue
         }
         if (bare in HEADING_LEVEL && !inlineOnly) {
-          star()
+          const starred = star() || name.endsWith('*')
           readOpt()
           const arg = readArg()
-          this.pushBlock({ type: 'heading', attrs: { level: HEADING_LEVEL[bare] }, content: this.inlineTrim(arg, {}) })
+          const attrs: Record<string, unknown> = { level: HEADING_LEVEL[bare] }
+          if (!['section', 'subsection', 'subsubsection'].includes(bare)) attrs.cmd = bare
+          if (starred) attrs.star = true
+          this.pushBlock({ type: 'heading', attrs, content: this.inlineTrim(arg, {}) })
           continue
         }
         if (name === 'title' || name === 'author' || name === 'date') {
@@ -403,7 +487,7 @@ class Parser {
           if (this.meta.date !== undefined && this.meta.date.trim() !== '')
             this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center' }, content: this.inline(this.meta.date, {}) })
           else if (this.meta.date === undefined)
-            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center' }, content: [{ type: 'text', text: new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) }] })
+            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center' }, content: [{ type: 'rawInline', attrs: { latex: '\\today' } }] })
           continue
         }
         if (name === 'begin') {
@@ -411,7 +495,7 @@ class Parser {
           const { bodyEnd, after } = findEnvEnd(s, i, env)
           const body = s.slice(i, bodyEnd)
           i = after
-          this.env(env, body, st, inlineOnly)
+          this.env(env, body, st, inlineOnly, s.slice(start, after))
           continue
         }
         if (name === 'end') {
@@ -446,9 +530,16 @@ class Parser {
           else this.pushBlock(fig)
           continue
         }
-        if ((name === 'input' || name === 'include' || name === 'subfile') && !inlineOnly) {
-          const raw = readArg().trim()
-          this.pushBlock({ type: 'include', attrs: { file: resolveInput(raw) } })
+        if ((name === 'input' || name === 'include' || name === 'subfile' || name === 'subfileinclude' || name === 'import' || name === 'subimport') && !inlineOnly) {
+          let raw: string
+          if (name === 'import' || name === 'subimport') raw = readArg().trim() + readArg().trim()
+          else if (s[i] === '{') raw = readArg().trim()
+          else {
+            const w = /^\S+/.exec(s.slice(i))?.[0] ?? ''
+            i += w.length
+            raw = w
+          }
+          this.pushBlock({ type: 'include', attrs: { file: resolveInput(raw), cmd: name === 'subimport' || name === 'import' ? 'input' : name } })
           continue
         }
         const style = (patch: Style) => {
@@ -513,16 +604,6 @@ class Parser {
             this.text(')', { ...st, size: '0.8em' })
             continue
           }
-          case 'ref':
-          case 'eqref':
-          case 'cite':
-          case 'pageref':
-            readOpt()
-            this.text(`[${readArg()}]`, st)
-            continue
-          case 'today':
-            this.text(new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }), st)
-            continue
           case 'bfseries':
             st = { ...st, bold: true }
             continue
@@ -572,15 +653,20 @@ class Parser {
     }
   }
 
-  env(env: string, body: string, st: Style, inlineOnly: boolean) {
+  env(env: string, body: string, st: Style, inlineOnly: boolean, raw = '') {
     const base = env.replace(/\*$/, '')
     if (MATH_ENVS.has(env)) {
+      const label = /\\label\{([^}]*)\}/.exec(body)?.[1]
       let tex = body.replace(/\\label\{[^}]*\}/g, '').replace(/\\nonumber|\\notag/g, '').trim()
       if (base === 'align' || base === 'eqnarray' || base === 'flalign' || base === 'alignat') tex = `\\begin{aligned}${tex}\\end{aligned}`
       else if (base === 'gather') tex = `\\begin{gathered}${tex}\\end{gathered}`
       else if (base === 'multline') tex = `\\begin{gathered}${tex}\\end{gathered}`
       if (inlineOnly) this.inlineBuf.push({ type: 'mathInline', attrs: { latex: tex } })
-      else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex, numbered: !env.endsWith('*') && base !== 'displaymath' } })
+      else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex, numbered: !env.endsWith('*') && base !== 'displaymath', ...(label ? { label } : {}) } })
+      return
+    }
+    if (RAW_ENVS.has(env) || RAW_ENVS.has(base)) {
+      this.raw(raw || `\\begin{${env}}${body}\\end{${env}}`, inlineOnly)
       return
     }
     if (inlineOnly) {
@@ -629,10 +715,8 @@ class Parser {
       }
       case 'quote':
       case 'quotation':
-      case 'verse':
-      case 'abstract': {
+      case 'verse': {
         const blocks = this.subBlocks(body, st, null)
-        if (base === 'abstract') this.pushBlock({ type: 'heading', attrs: { level: 3, textAlign: 'center' }, content: [{ type: 'text', text: 'Abstract' }] })
         this.pushBlock({ type: 'blockquote', content: blocks.length ? blocks : [{ type: 'paragraph' }] })
         return
       }
@@ -647,6 +731,11 @@ class Parser {
       case 'figure':
       case 'table':
       case 'wrapfigure': {
+        if (!/\\includegraphics|\\begin\{(tabular|tabularx|longtable|array)\}/.test(body) || /\\begin\{subfigure\}|\\subfloat/.test(body)) {
+          this.raw(raw || `\\begin{${env}}${body}\\end{${env}}`, false)
+          return
+        }
+        const figLabel = /\\label\{([^}]*)\}/.exec(body)?.[1]
         const blocks = this.subBlocks(body.replace(/^\s*\[[^\]]*\]/, ''), st, null)
         const cap = /\\caption\{/.exec(body)
         let caption = ''
@@ -656,6 +745,7 @@ class Parser {
         }
         const fig = blocks.find((b) => b.type === 'figure')
         if (fig && caption) fig.attrs = { ...fig.attrs, caption: caption.replace(/\\([&%$#_{}])/g, '$1') }
+        if (fig && figLabel) fig.attrs = { ...fig.attrs, label: figLabel }
         this.flush()
         // drop the paragraph produced by \caption when it was attached to a figure
         this.blocks.push(...(fig ? blocks.filter((b) => b.type !== 'paragraph') : blocks))
@@ -701,9 +791,17 @@ class Parser {
         this.pushBlock({ type: 'table', content })
         return
       }
-      default:
+      default: {
         this.flush()
-        this.blocks.push(...this.subBlocks(body, st))
+        if (TRANSPARENT_ENVS.has(env) || TRANSPARENT_ENVS.has(base)) {
+          this.blocks.push(...this.subBlocks(body.replace(/^\s*(\[[^\]]*\])?(\{[^{}]*\})?/, ''), st))
+          return
+        }
+        // any other environment (theorems, proofs, boxes from packages…) stays an editable block
+        const args = /^(?:\[[^\]]*\]|\{[^{}]*\})*/.exec(body)![0]
+        const blocks = this.subBlocks(body.slice(args.length), st, null)
+        this.blocks.push({ type: 'envBlock', attrs: { env, args }, content: blocks.length ? blocks : [{ type: 'paragraph' }] })
+      }
     }
   }
 }
@@ -711,6 +809,9 @@ class Parser {
 type Resolver = (name: string) => string | null
 
 let resolveImage: Resolver = () => null
+/** text-mode macros from the preamble (\newcommand…): kept verbatim when used */
+let macroNames = new Set<string>()
+let macroArity = new Map<string, number>()
 let resolveInput: (name: string) => string = (n) => (/\.[a-z]+$/i.test(n) ? n : `${n}.tex`)
 
 /** `\\newcommand`-style definitions, turned into MathLive macros. */
@@ -754,6 +855,8 @@ export interface ImportOptions {
   resolveImage?: Resolver
   /** maps an \\input argument to a project file path */
   resolveInput?: (name: string) => string
+  /** preamble of the main file, for sub-files (its macros are kept as written) */
+  mainPreamble?: string
 }
 
 export function fromLatex(source: string, opts: ImportOptions = {}): ImportResult {
@@ -776,6 +879,19 @@ export function fromLatex(source: string, opts: ImportOptions = {}): ImportResul
   const end = src.lastIndexOf('\\end{document}')
   const head = begin >= 0 ? src.slice(0, begin) : ''
   const body = begin >= 0 ? src.slice(begin + '\\begin{document}'.length, end >= 0 ? end : undefined) : src
+
+  macroNames = new Set()
+  macroArity = new Map()
+  for (const pre of [opts.mainPreamble ?? '', head]) {
+    for (const m of stripComments(pre).matchAll(/\\(?:re)?newcommand\*?\s*\{?\\([a-zA-Z]+)\}?\s*(?:\[(\d)\])?/g)) {
+      macroNames.add(m[1])
+      macroArity.set(m[1], Number(m[2] ?? 0))
+    }
+    for (const m of stripComments(pre).matchAll(/\\(?:New|Renew|Provide)DocumentCommand\s*\{?\\([a-zA-Z]+)\}?\s*\{([^}]*)\}/g)) {
+      macroNames.add(m[1])
+      macroArity.set(m[1], (m[2].match(/[mo]/g) ?? []).length)
+    }
+  }
 
   const meta: Parser['meta'] = {}
   const grab = (cmd: 'title' | 'author' | 'date') => {

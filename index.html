@@ -26,6 +26,9 @@
       <span id="doc-path" class="muted"></span>
       <input id="doc-name" spellcheck="false" placeholder="Untitled project" title="Project name" />
       <span id="file-chip" title="File being edited"></span>
+      <span class="seg" id="mode-toggle" hidden title="Edit this .tex file visually or as LaTeX source">
+        <button data-mode="visual">Visual</button><button data-mode="source">Source</button>
+      </span>
       <span id="save-status" class="muted"></span>
       <div class="spacer"></div>
       <button class="text-btn" id="source-btn" title="View or edit the LaTeX source (Ctrl+Shift+L)">
@@ -166,7 +169,7 @@
           <button class="text-btn" id="asset-insert">Insert into document</button>
           <button class="text-btn" id="asset-download">Download</button>
         </div>
-        <div class="asset-stage"><img id="asset-img" alt="" /><p id="asset-none" class="muted">No preview for this file type. It is kept in the project and included in downloads.</p></div>
+        <div class="asset-stage"><img id="asset-img" alt="" /><div id="asset-pdf" class="pdf-pages" hidden></div><video id="asset-video" controls hidden></video><audio id="asset-audio" controls hidden></audio><p id="asset-none" class="muted">No preview for this file type. It is kept in the project and included in downloads.</p></div>
       </section>
     </div>
 
@@ -219,6 +222,7 @@
           <ul>
             <li>The library (<kbd>Ctrl</kbd>+<kbd>O</kbd>) holds projects in folders; search looks through names and contents. Right-click for rename, duplicate, move and download.</li>
             <li>Each project can hold several <code>.tex</code> files, images, <code>.bib</code> and other files (file panel on the left). <code>\input</code> blocks open their sub-file.</li>
+            <li>LaTeX the editor cannot show visually (TikZ, custom environments, <code>\tableofcontents</code>…) is kept as written in a code block; double-click to edit. Each <code>.tex</code> file has a <em>Visual / Source</em> switch.</li>
             <li>Import a LaTeX project as a <code>.zip</code> (e.g. an Overleaf download); its preamble and macros are kept.</li>
           </ul>
         </div>

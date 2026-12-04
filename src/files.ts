@@ -4,7 +4,7 @@ import { fromLatex } from './latex-import'
 import { dataUrlToBytes } from './latex-export'
 import {
   allDirs, allPaths, basename, dirname, extname, joinPath, normPath, uniquePath, movePath, deletePath,
-  emptyDoc, texFileSource, isImagePath, bytesToDataUrl, MIME, TEXT_EXTS, IMAGE_EXTS,
+  emptyDoc, texFileSource, isImagePath, isGraphicPath, bytesToDataUrl, MIME, TEXT_EXTS, IMAGE_EXTS,
   type Project, type AssetData,
 } from './project'
 
@@ -220,7 +220,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
     if (kind === 'asset')
       return [
         { label: 'Preview', action: () => app.open(path) },
-        { label: `Insert into ${basename(app.active())}`, disabled: !isImagePath(path) || p.files[app.active()]?.kind !== 'tex', action: () => app.insertFigure(path) },
+        { label: `Insert into ${basename(app.active())}`, disabled: !isGraphicPath(path) || p.files[app.active()]?.kind !== 'tex', action: () => app.insertFigure(path) },
         'sep',
         ...common,
       ]
@@ -292,7 +292,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
       })
       el.addEventListener('dragstart', (e) => {
         e.dataTransfer!.setData('application/x-vlx-path', path)
-        if (kind === 'asset' && isImagePath(path)) e.dataTransfer!.setData('application/x-vlx-asset', path)
+        if (kind === 'asset' && isGraphicPath(path)) e.dataTransfer!.setData('application/x-vlx-asset', path)
         e.dataTransfer!.effectAllowed = 'copyMove'
       })
       if (kind === 'dir') dropTarget(el, path)

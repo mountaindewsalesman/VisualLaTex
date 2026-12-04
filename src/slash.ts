@@ -10,6 +10,10 @@ export interface SlashItem {
   run: (editor: Editor, range: Range) => void
 }
 
+function insertEnv(e: Editor, r: Range, env: string) {
+  e.chain().focus().deleteRange(r).insertContent({ type: 'envBlock', attrs: { env, args: '' }, content: [{ type: 'paragraph' }] }).run()
+}
+
 export function slashItems(pickImage: () => void, includeFile: () => void): SlashItem[] {
   return [
     { title: 'Text', hint: 'Plain paragraph', keywords: 'paragraph normal body', icon: '¶', run: (e, r) => e.chain().focus().deleteRange(r).setParagraph().run() },
@@ -28,6 +32,12 @@ export function slashItems(pickImage: () => void, includeFile: () => void): Slas
     { title: 'Code', hint: 'verbatim  ·  ```', keywords: 'code verbatim listing', icon: '</>', run: (e, r) => e.chain().focus().deleteRange(r).toggleCodeBlock().run() },
     { title: 'Divider', hint: 'horizontal rule  ·  ---', keywords: 'rule divider line hr', icon: '—', run: (e, r) => e.chain().focus().deleteRange(r).setHorizontalRule().run() },
     { title: 'Include sub-file', hint: '\\input{…}  ·  multi-file projects', keywords: 'input include subfile chapter file', icon: '⎘', run: (e, r) => { e.chain().focus().deleteRange(r).run(); includeFile() } },
+    { title: 'Theorem', hint: 'theorem environment (amsthm)', keywords: 'theorem lemma proposition corollary env', icon: 'Th', run: (e, r) => insertEnv(e, r, 'theorem') },
+    { title: 'Definition', hint: 'definition environment', keywords: 'definition defn env', icon: 'Df', run: (e, r) => insertEnv(e, r, 'definition') },
+    { title: 'Proof', hint: 'proof environment, ends with ∎', keywords: 'proof qed env', icon: '∎', run: (e, r) => insertEnv(e, r, 'proof') },
+    { title: 'Environment…', hint: '\\begin{…} with editable content', keywords: 'environment begin env custom remark example lemma', icon: '{ }', run: (e, r) => { const env = window.prompt('Environment name (e.g. lemma, remark, example)', 'lemma'); if (env) insertEnv(e, r, env.trim()) } },
+    { title: 'Raw LaTeX', hint: 'any LaTeX, kept as written (TikZ…)', keywords: 'raw latex code tikz custom command package', icon: 'TeX', run: (e, r) => e.chain().focus().deleteRange(r).insertContent({ type: 'rawBlock', attrs: { latex: '' } }).run() },
+    { title: 'Reference / citation', hint: '\\ref{…}, \\cite{…}, \\label{…}', keywords: 'ref reference cite citation label eqref', icon: '→', run: (e, r) => { const v = window.prompt('LaTeX command', '\\ref{}'); if (v) e.chain().focus().deleteRange(r).insertContent({ type: 'rawInline', attrs: { latex: v.trim() } }).run() } },
     { title: 'Page break', hint: '\\newpage  ·  Ctrl+Enter', keywords: 'page break newpage', icon: '⤓', run: (e, r) => e.chain().focus().deleteRange(r).insertPageBreak().run() },
   ]
 }

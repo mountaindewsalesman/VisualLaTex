@@ -508,6 +508,11 @@ body.files-open #files-panel { display: flex; }
   font: 12.5px ui-monospace, Menlo, Consolas, monospace; padding: 3px 7px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
   max-width: 220px; overflow: hidden; text-overflow: ellipsis;
 }
+.seg { display: inline-flex; border: 1px solid var(--line); }
+.seg[hidden] { display: none; }
+.seg button { border: 0; background: var(--surface); padding: 3px 9px; font-size: 12.5px; cursor: pointer; color: var(--muted); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.active { background: var(--accent-soft); color: var(--accent); }
 #file-chip.is-main { color: var(--accent); border-color: var(--accent-line); }
 #file-chip[hidden] { display: none; }
 #doc-path { font-size: 13px; white-space: nowrap; max-width: 20vw; overflow: hidden; text-overflow: ellipsis; }
@@ -520,7 +525,11 @@ body.files-open #files-panel { display: flex; }
 
 .asset-stage { flex: 1; display: grid; place-items: center; padding: 24px; overflow: auto; background: var(--desk); }
 .asset-stage img { max-width: 100%; max-height: 100%; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.12); }
-.asset-stage img[hidden], #asset-none[hidden] { display: none; }
+.asset-stage img[hidden], #asset-none[hidden], .asset-stage [hidden] { display: none !important; }
+.pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 18px; width: 100%; align-self: start; }
+.pdf-page { background: #fff; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15); max-width: 100%; }
+.asset-stage video { max-width: 100%; max-height: 100%; }
+.figure.rendering .figure-frame { opacity: 0.6; }
 
 /* \input blocks */
 .include-block {
@@ -534,6 +543,46 @@ body.files-open #files-panel { display: flex; }
 .include-head button:hover { border-color: var(--accent); color: var(--accent); }
 .include-outline { color: var(--muted); margin-top: 3px; font-family: var(--paper-font); font-size: 13.5px; }
 .include-block.selected { outline: 2px solid var(--accent); }
+
+/* ------------------------------------ package environments and raw LaTeX */
+.ProseMirror .env-block { margin: 0.7em 0; position: relative; }
+.env-head { display: flex; align-items: baseline; gap: 10px; user-select: none; }
+.env-name { font-weight: 700; }
+.env-block.upright .env-name { font-weight: 700; }
+.env-block.proof .env-name { font-weight: 400; font-style: italic; }
+.env-tag {
+  margin-left: auto; font: 11px ui-monospace, Menlo, monospace; color: #9aa1b1; cursor: pointer; opacity: 0; transition: opacity 0.12s;
+}
+.env-block:hover > .env-head .env-tag { opacity: 1; }
+.env-tag:hover { color: #2f5bd3; }
+.env-block.theorem:not(.upright) > .env-body { font-style: italic; }
+.env-body > :first-child { margin-top: 0.15em; }
+.env-block.proof > .env-body > :last-child::after { content: '∎'; float: right; font-style: normal; }
+.env-block:not(.theorem) { border-left: 2px solid #d5dae5; padding-left: 0.8em; }
+.env-block:not(.theorem) > .env-head .env-name { font: 600 11px var(--ui); color: #8b93a7; letter-spacing: 0.03em; }
+
+.raw-block {
+  margin: 0.6em 0; border: 1px solid #dfe2e8; background: #fafbfc; font-family: var(--ui); cursor: default; position: relative;
+}
+.raw-block.selected { outline: 2px solid #2f5bd3; }
+.raw-head { font-size: 11px; color: #8b93a7; padding: 3px 8px; border-bottom: 1px solid #eceef3; letter-spacing: 0.02em; }
+.raw-code, .raw-edit {
+  margin: 0; padding: 6px 8px; font: 12.5px/1.5 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+  color: #1d2230; tab-size: 2;
+}
+.raw-edit { display: block; width: 100%; border: 0; outline: none; resize: none; background: #fff; }
+.raw-edit[hidden], .raw-code[hidden] { display: none; }
+.raw-block.editing { border-color: #2f5bd3; }
+.raw-block .muted { color: #a4abbb; }
+
+.raw-inline { font-family: inherit; cursor: default; border-radius: 0; }
+.raw-inline.selected { outline: 2px solid #2f5bd3; }
+.raw-ref, .raw-cite { color: #2f5bd3; }
+.raw-label { font: 10px ui-monospace, Menlo, monospace; color: #9aa1b1; vertical-align: super; }
+.raw-cmd { text-decoration: underline dotted #b7bdca; text-underline-offset: 3px; }
+span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: #6b4fa0; background: #f5f2fa; padding: 0 2px; }
+.raw-todo { background: #fff3c4; padding: 0 3px; font: 0.85em var(--ui); }
+.raw-note { color: #2f5bd3; }
 
 /* equations inside a text selection */
 .math-inline.in-selection, .math-display.in-selection { background: #c8d6fb !important; }
@@ -604,6 +653,8 @@ body.files-open #files-panel { display: flex; }
   .workspace { display: block; }
   .include-block { border: 0; background: none; padding: 0; color: #888; }
   .include-head button { display: none; }
+  .raw-block, .raw-head { border: 0; background: none; }
+  .env-tag, .raw-head { display: none; }
   #scroller { overflow: visible; }
   #pages { margin: 0; }
   .sheet { box-shadow: none; }

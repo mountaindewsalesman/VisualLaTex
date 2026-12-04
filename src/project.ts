@@ -2,6 +2,7 @@ import type { JSONContent } from '@tiptap/core'
 import { strToU8, strFromU8 } from 'fflate'
 import { toLatexBody, makePreamble, dataUrlToBytes, DEFAULT_SETTINGS, VLX_MARK, type DocSettings } from './latex-export'
 import { fromLatex, graphicsPaths } from './latex-import'
+import { setEnvNamesFromPreamble } from './envs'
 
 /**
  * A project is what LaTeX users exchange as a zip (and what Overleaf calls a
@@ -12,6 +13,8 @@ import { fromLatex, graphicsPaths } from './latex-import'
 export interface TexFile {
   kind: 'tex'
   content: JSONContent
+  /** a sub-file that is also a complete document (standalone / subfiles class) keeps its own preamble */
+  preamble?: string
 }
 export interface TextFile {
   kind: 'text'
@@ -64,7 +67,7 @@ export const extname = (p: string) => (basename(p).includes('.') ? basename(p).s
 export const joinPath = (dir: string, name: string) => normPath(dir ? `${dir}/${name}` : name)
 
 export const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp']
-export const TEXT_EXTS = ['tex', 'bib', 'sty', 'cls', 'bst', 'txt', 'md', 'cfg', 'def', 'csv', 'dat', 'tikz', 'json', 'xml', 'yml', 'yaml', 'lua', 'py', 'clo', 'ltx', 'bbx', 'cbx', 'lbx', 'ist', 'gitignore', 'latexmkrc']
+export const TEXT_EXTS = ['tex', 'bib', 'sty', 'cls', 'bst', 'txt', 'md', 'cfg', 'def', 'csv', 'dat', 'tikz', 'json', 'xml', 'yml', 'yaml', 'lua', 'py', 'clo', 'ltx', 'bbx', 'cbx', 'lbx', 'ist', 'gitignore', 'latexmkrc', 'dtx', 'ins', 'pgf', 'pgf-plot', 'gnuplot', 'gp', 'm', 'r', 'sh', 'html', 'css', 'js', 'ts', 'toml', 'ini', 'tsv', 'bibtex', 'tikzstyles', 'asy', 'mp', 'sage', 'jl', 'c', 'cpp', 'h', 'java', 'rs', 'go']
 const JUNK = /(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db)(\/|$)|\.(aux|log|out|toc|lof|lot|fls|fdb_latexmk|synctex\.gz|synctex|bbl|blg|bcf|run\.xml|nav|snm|vrb|xdv|dvi)$/i
 
 export const MIME: Record<string, string> = {
@@ -76,7 +79,25 @@ export const MIME: Record<string, string> = {
   webp: 'image/webp',
   pdf: 'application/pdf',
   eps: 'application/postscript',
+  ps: 'application/postscript',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  zip: 'application/zip',
+  bmp: 'image/bmp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
 }
+
+/** files \\includegraphics can show (PDF graphics are rendered with pdf.js) */
+export const isGraphicPath = (p: string) => IMAGE_EXTS.includes(extname(p)) || extname(p) === 'pdf'
 
 export const isImagePath = (p: string) => IMAGE_EXTS.includes(extname(p))
 
@@ -209,10 +230,19 @@ export function projectText(p: Project): string {
 /** LaTeX for one .tex file: the main file is a full document, the others are bodies for \input. */
 export function texFileSource(p: Project, path: string): { tex: string; images: { name: string; src: string }[] } {
   const f = p.files[path]
+  if (f?.kind === 'text') return { tex: f.text, images: [] }
   if (!f || f.kind !== 'tex') return { tex: '', images: [] }
-  const { tex: body, images } = toLatexBody(f.content, p.settings)
-  if (path !== p.main) return { tex: `% ${basename(path)} — part of ${p.name}\n\n${body}\n`, images }
-  return { tex: `${makePreamble(p.settings, p.name, p.preamble)}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`, images }
+  const { tex: body, images } = toLatexBody(f.content, p.settings, dirname(p.main))
+  if (path !== p.main) {
+    if (f.preamble) return { tex: `${f.preamble.replace(/\s+$/, '')}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`, images }
+    return { tex: `% ${basename(path)} — part of ${p.name}\n\n${body}\n`, images }
+  }
+  // packages needed by any file of the project
+  const all = Object.entries(p.files)
+    .filter(([k, x]) => k !== path && x.kind === 'tex')
+    .map(([, x]) => toLatexBody((x as TexFile).content, p.settings).tex)
+    .join('\n')
+  return { tex: `${makePreamble(p.settings, p.name, p.preamble, `${body}\n${all}`)}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`, images }
 }
 
 /** The project as files, ready to zip (the usual LaTeX project layout). */
@@ -277,7 +307,11 @@ export function filesToProject(entries: Record<string, Uint8Array>, id: string, 
   }
 
   const texPaths = Object.keys(texSources)
-  const mains = texPaths.filter((p) => /\\documentclass/.test(texSources[p]) && /\\begin\{document\}/.test(texSources[p]))
+  // `% !TEX root = ../main.tex` names the main file explicitly
+  const rootOf = (p: string) => /^\s*%\s*!TEX\s+root\s*=\s*(.+?)\s*$/im.exec(texSources[p])?.[1]
+  const pointed = texPaths.map((p) => (rootOf(p) ? joinPath(dirname(p), rootOf(p)!) : null)).find((r) => r && r in texSources)
+  const isSubfile = (p: string) => /\\documentclass(\[[^\]]*\])?\{(subfiles|standalone)\}/.test(texSources[p]) || (!!rootOf(p) && joinPath(dirname(p), rootOf(p)!) !== p)
+  const mains = pointed ? [pointed] : texPaths.filter((p) => /\\documentclass/.test(texSources[p]) && /\\begin\{document\}/.test(texSources[p]) && !isSubfile(p))
   const main =
     mains.find((p) => basename(p) === 'main.tex') ?? mains.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0] ?? texPaths[0]
   if (!main) {
@@ -306,9 +340,11 @@ export function filesToProject(entries: Record<string, Uint8Array>, id: string, 
     return /\.[a-z]+$/i.test(p) ? p : `${p}.tex`
   }
 
-  for (const path of texPaths) {
-    const r = fromLatex(texSources[path], { resolveImage, resolveInput })
-    project.files[path] = { kind: 'tex', content: r.doc }
+  const mainHead = mainSrc.slice(0, Math.max(0, mainSrc.indexOf('\\begin{document}')))
+  setEnvNamesFromPreamble(mainHead)
+  for (const path of [main, ...texPaths.filter((p) => p !== main)]) {
+    const r = fromLatex(texSources[path], { resolveImage, resolveInput, mainPreamble: path === main ? undefined : mainHead })
+    project.files[path] = { kind: 'tex', content: r.doc, ...(path !== main && r.preamble ? { preamble: r.preamble } : {}) }
     if (path === main) {
       project.settings = { ...project.settings, ...r.settings }
       project.preamble = r.preamble
