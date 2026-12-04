@@ -1,3 +1,5 @@
+import { textCaseLatex } from './textcase'
+import { vspaceLatex } from './vspace'
 import type { JSONContent } from '@tiptap/core'
 import { normalizeMath } from './aliases'
 
@@ -122,6 +124,9 @@ function wrapMarks(text: string, marks: JSONContent['marks']): string {
         break
       case 'link':
         out = `\\href{${String(m.attrs?.href ?? '').replace(/([%#\\])/g, '\\$1')}}{${out}}`
+        break
+      case 'textCase':
+        out = textCaseLatex(String(m.attrs?.case ?? 'upper'), out)
         break
       case 'textStyle': {
         const color = m.attrs?.color as string | undefined
@@ -253,6 +258,8 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       return '\\noindent\\rule{\\linewidth}{0.4pt}'
     case 'pageBreak':
       return '\\newpage'
+    case 'vspace':
+      return vspaceLatex(n.attrs as { cmd: string; amount: string })
     case 'figure': {
       let file = (n.attrs?.file as string | undefined) || ''
       if (!file && n.attrs?.src) file = uniqueImageName(ctx, n.attrs.src, n.attrs?.name ?? 'image')
@@ -357,7 +364,7 @@ const PACKAGE_RULES: [RegExp, string, string][] = [
   [/\\[bx]?cancel(to)?\b/, 'cancel', '\\usepackage{cancel}'],
   [/\\(mathscr)\b/, 'mathrsfs', '\\usepackage{mathrsfs}'],
   [/\\(mathbbm)\b/, 'bbm', '\\usepackage{bbm}'],
-  [/\\(textsc|hl)\b/, 'soul', '\\usepackage{soul}'],
+  [/\\hl\b/, 'soul', '\\usepackage{soul}'],
   [/\\begin\{(tikzpicture|tikzcd)\}/, 'tikz', '\\usepackage{tikz}'],
   [/\\begin\{tikzcd\}/, 'tikz-cd', '\\usepackage{tikz-cd}'],
   [/\\begin\{axis\}/, 'pgfplots', '\\usepackage{pgfplots}'],

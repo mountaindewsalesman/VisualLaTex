@@ -16,6 +16,7 @@ interface Style {
   link?: string
   color?: string
   size?: string
+  tcase?: 'upper' | 'lower' | 'sc'
 }
 
 const HEADING_LEVEL: Record<string, number> = {
@@ -62,9 +63,9 @@ const RAW_ENVS = new Set(['tikzpicture', 'tikzcd', 'circuitikz', 'pgfpicture', '
 /** environments whose body simply flows into the document */
 const TRANSPARENT_ENVS = new Set(['minipage', 'multicols', 'multicols*', 'spacing', 'singlespace', 'onehalfspace', 'doublespace', 'adjustwidth', 'sloppypar', 'landscape', 'subfigure', 'subtable', 'small', 'footnotesize', 'scriptsize', 'tiny', 'large', 'Large', 'LARGE', 'huge', 'Huge', 'normalsize', 'samepage', 'otherlanguage', 'otherlanguage*', 'english', 'raggedright', 'RaggedRight', 'flushleft', 'linenumbers', 'refsection', 'titlepage', 'parcolumns', 'paracol', 'wrapfigure'])
 /** block commands kept verbatim where they appear */
-const RAW_BLOCK_CMDS = new Set(['tableofcontents', 'listoffigures', 'listoftables', 'printbibliography', 'bibliography', 'bibliographystyle', 'appendix', 'printindex', 'printglossaries', 'printglossary', 'frontmatter', 'mainmatter', 'backmatter', 'addbibresource', 'newtheorem', 'theoremstyle', 'pagenumbering', 'setcounter', 'addtocounter', 'pagestyle', 'thispagestyle', 'newgeometry', 'restoregeometry', 'twocolumn', 'onecolumn', 'renewcommand', 'newcommand', 'DeclareMathOperator', 'numberwithin', 'counterwithin', 'setlength', 'addtolength', 'vspace', 'vspace*', 'vfill', 'bigskip', 'medskip', 'smallskip', 'hypersetup', 'captionsetup', 'includeonly', 'nocite', 'makeindex', 'makeglossaries', 'lstset', 'definecolor', 'linespread', 'onehalfspacing', 'doublespacing', 'singlespacing'])
+const RAW_BLOCK_CMDS = new Set(['tableofcontents', 'listoffigures', 'listoftables', 'printbibliography', 'bibliography', 'bibliographystyle', 'appendix', 'printindex', 'printglossaries', 'printglossary', 'frontmatter', 'mainmatter', 'backmatter', 'addbibresource', 'newtheorem', 'theoremstyle', 'pagenumbering', 'setcounter', 'addtocounter', 'pagestyle', 'thispagestyle', 'newgeometry', 'restoregeometry', 'twocolumn', 'onecolumn', 'renewcommand', 'newcommand', 'DeclareMathOperator', 'numberwithin', 'counterwithin', 'setlength', 'addtolength', 'hypersetup', 'captionsetup', 'includeonly', 'nocite', 'makeindex', 'makeglossaries', 'lstset', 'definecolor', 'linespread', 'onehalfspacing', 'doublespacing', 'singlespacing'])
 /** inline commands kept verbatim (and rendered by the rawInline node) */
-const RAW_INLINE_CMDS = new Set(['ref', 'eqref', 'autoref', 'cref', 'Cref', 'nameref', 'pageref', 'vref', 'cpageref', 'cite', 'citep', 'citet', 'parencite', 'textcite', 'autocite', 'footcite', 'citeauthor', 'citeyear', 'nocite', 'Cite', 'SI', 'si', 'num', 'qty', 'unit', 'ang', 'textsc', 'hl', 'highlight', 'todo', 'gls', 'glspl', 'Gls', 'acrshort', 'acrlong', 'acrfull', 'ac', 'acp', 'index', 'footnotemark', 'footnotetext', 'textsuperscript', 'textsubscript', 'mbox', 'makebox', 'fbox', 'framebox', 'colorbox', 'fcolorbox', 'raisebox', 'phantom', 'hphantom', 'vphantom', 'ensuremath', 'enquote', 'foreignlanguage', 'verb', 'lstinline', 'mintinline', 'cancel', 'hyperref', 'hypertarget', 'hyperlink', 'marginpar', 'sout', 'xout', 'uline', 'uuline', 'uwave', 'dashuline', 'dotuline', 'circled', 'textcircled', 'qrcode', 'faIcon', 'icon', 'today', 'thepage', 'pageref', 'chemfig', 'ce', 'pu'])
+const RAW_INLINE_CMDS = new Set(['ref', 'eqref', 'autoref', 'cref', 'Cref', 'nameref', 'pageref', 'vref', 'cpageref', 'cite', 'citep', 'citet', 'parencite', 'textcite', 'autocite', 'footcite', 'citeauthor', 'citeyear', 'nocite', 'Cite', 'SI', 'si', 'num', 'qty', 'unit', 'ang', 'hl', 'highlight', 'todo', 'gls', 'glspl', 'Gls', 'acrshort', 'acrlong', 'acrfull', 'ac', 'acp', 'index', 'footnotemark', 'footnotetext', 'textsuperscript', 'textsubscript', 'mbox', 'makebox', 'fbox', 'framebox', 'colorbox', 'fcolorbox', 'raisebox', 'phantom', 'hphantom', 'vphantom', 'ensuremath', 'enquote', 'foreignlanguage', 'verb', 'lstinline', 'mintinline', 'cancel', 'hyperref', 'hypertarget', 'hyperlink', 'marginpar', 'sout', 'xout', 'uline', 'uuline', 'uwave', 'dashuline', 'dotuline', 'circled', 'textcircled', 'qrcode', 'faIcon', 'icon', 'today', 'thepage', 'pageref', 'chemfig', 'ce', 'pu'])
 
 const IGNORE_WITH_ARG = new Set(['label', 'vspace', 'vspace*', 'hspace', 'hspace*', 'pagestyle', 'thispagestyle', 'setcounter', 'addtocounter', 'bibliographystyle', 'bibliography', 'usepackage', 'documentclass', 'setlength', 'addcontentsline', 'newcommand', 'renewcommand', 'geometry', 'hypersetup', 'graphicspath', 'linespread', 'setstretch', 'fontsize', 'definecolor'])
 const IGNORE = new Set(['noindent', 'indent', 'centering', 'raggedright', 'raggedleft', 'medskip', 'bigskip', 'smallskip', 'maketitle', 'tableofcontents', 'listoffigures', 'listoftables', 'normalfont', 'rmfamily', 'sffamily', 'ttfamily', 'upshape', 'mdseries', 'selectfont', 'hfill', 'vfill', 'protect', 'relax', 'null', 'appendix', 'frontmatter', 'mainmatter', 'backmatter', 'hline', 'toprule', 'midrule', 'bottomrule', 'nolinebreak', 'linebreak', 'sloppy', 'clearpage', 'cleardoublepage', 'FloatBarrier', 'onehalfspacing', 'doublespacing', 'singlespacing'])
@@ -170,6 +171,7 @@ function stylesToMarks(st: Style): JSONContent['marks'] {
   if (st.strike) marks.push({ type: 'strike' })
   if (st.code) marks.push({ type: 'code' })
   if (st.link) marks.push({ type: 'link', attrs: { href: st.link } })
+  if (st.tcase) marks.push({ type: 'textCase', attrs: { case: st.tcase } })
   if (st.color || st.size) marks.push({ type: 'textStyle', attrs: { color: st.color ?? null, fontSize: st.size ?? null } })
   return marks.length ? marks : undefined
 }
@@ -408,6 +410,19 @@ class Parser {
           this.label(readArg().trim(), inlineOnly)
           continue
         }
+        if ((name === 'vspace' || name === 'vspace*' || name === 'addvspace') && inlineOnly) {
+          this.inlineBuf.push({ type: 'rawInline', attrs: { latex: grabArgs(1).latex } })
+          continue
+        }
+        if (name === 'vspace' || name === 'vspace*' || name === 'addvspace') {
+          const amount = readArg().trim()
+          this.pushBlock({ type: 'vspace', attrs: { cmd: name, amount } })
+          continue
+        }
+        if ((name === 'bigskip' || name === 'medskip' || name === 'smallskip' || name === 'vfill') && !inlineOnly) {
+          this.pushBlock({ type: 'vspace', attrs: { cmd: name, amount: '1em' } })
+          continue
+        }
         if (RAW_BLOCK_CMDS.has(name) && !inlineOnly) {
           const { latex } = grabArgs(name === 'newcommand' || name === 'renewcommand' ? 2 : name === 'setcounter' || name === 'setlength' || name === 'addtocounter' || name === 'newtheorem' || name === 'definecolor' ? 3 : 2)
           // group consecutive set-up commands into one block
@@ -439,7 +454,14 @@ class Parser {
         }
 
         if (name === '\\') {
-          readOpt()
+          const opt = readOpt()
+          const blank = this.inlineBuf.every((n) => n.type === 'text' && !n.text!.trim())
+          if (opt && opt.trim() && !inlineOnly && blank) {
+            // \\[2em] between paragraphs is just vertical space
+            this.inlineBuf = []
+            this.pushBlock({ type: 'vspace', attrs: { cmd: 'vspace', amount: opt.trim() } })
+            continue
+          }
           if (inlineOnly || this.inlineBuf.length) this.inlineBuf.push({ type: 'hardBreak' })
           continue
         }
@@ -547,6 +569,22 @@ class Parser {
           this.inlineBuf.push(...nodes)
         }
         switch (name) {
+          case 'textsc':
+            style({ tcase: 'sc' })
+            continue
+          case 'MakeUppercase':
+          case 'MakeTextUppercase':
+          case 'uppercase':
+            style({ tcase: 'upper' })
+            continue
+          case 'MakeLowercase':
+          case 'MakeTextLowercase':
+          case 'lowercase':
+            style({ tcase: 'lower' })
+            continue
+          case 'scshape':
+            st = { ...st, tcase: 'sc' }
+            continue
           case 'textbf':
           case 'mathbf':
             style({ bold: true })
@@ -572,7 +610,6 @@ class Parser {
           case 'textrm':
           case 'textnormal':
           case 'textsf':
-          case 'textsc':
           case 'textup':
           case 'mbox':
           case 'text':

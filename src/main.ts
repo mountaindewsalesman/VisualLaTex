@@ -9,6 +9,9 @@ import { Placeholder } from '@tiptap/extensions'
 
 import { pdfFirstPageImage, renderPdfInto } from './pdf'
 import { EnvBlock, RawBlock, RawInline } from './raw'
+import { Vspace } from './vspace'
+import { TextCaseMark } from './textcase'
+import { applyClassStyle } from './classstyle'
 import { setEnvNamesFromPreamble } from './envs'
 import { SpellCheck, spellEnabled, setSpellEnabled } from './spell'
 import { codeEditor, languageFor, lowlight } from './highlight'
@@ -126,7 +129,11 @@ const LatexAttrs = Extension.create({
     return [
       {
         types: ['heading'],
-        attributes: { label: { default: null }, cmd: { default: null }, star: { default: null } },
+        attributes: {
+          label: { default: null, renderHTML: (a) => (a.label ? { 'data-label': a.label } : {}), parseHTML: (el) => el.getAttribute('data-label') },
+          cmd: { default: null, renderHTML: (a) => (a.cmd ? { 'data-cmd': a.cmd } : {}), parseHTML: (el) => el.getAttribute('data-cmd') },
+          star: { default: null, renderHTML: (a) => (a.star ? { 'data-star': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-star') ? true : null) },
+        },
       },
     ]
   },
@@ -169,6 +176,8 @@ const editor = new Editor({
     LatexAttrs,
     EnvBlock,
     RawBlock,
+    Vspace,
+    TextCaseMark,
     RawInline,
   ],
   editorProps: { attributes: { spellcheck: 'false' } },
@@ -459,6 +468,7 @@ function setTexMode(path: string, mode: 'visual' | 'source') {
   if (path === project.main) {
     setMathMacros(parseMacros(mainPreamble()))
     setEnvNamesFromPreamble(mainPreamble())
+    applyClassStyle(mainPreamble())
   }
   commit()
   active = ''
@@ -498,6 +508,7 @@ async function openProject(id: string) {
   document.title = `${p.name} — Visual LaTeX`
   applySettings()
   setEnvNamesFromPreamble(mainPreamble(p))
+  applyClassStyle(mainPreamble(p))
   active = p.main in p.files ? p.main : (Object.keys(p.files).find((k) => p.files[k].kind === 'tex') ?? 'main.tex')
   if (!(active in p.files)) p.files[active] = { kind: 'tex', content: emptyDoc() }
   showView('pages')
@@ -625,6 +636,8 @@ const commands: Record<string, () => void> = {
   italic: () => editor.chain().focus().toggleItalic().run(),
   underline: () => editor.chain().focus().toggleUnderline().run(),
   strike: () => editor.chain().focus().toggleStrike().run(),
+  smallcaps: () => editor.chain().focus().toggleTextCase('sc').run(),
+  uppercase: () => editor.chain().focus().toggleTextCase('upper').run(),
   code: () => editor.chain().focus().toggleCode().run(),
   link: setLink,
   'size-up': () => stepSize(1),
@@ -663,6 +676,8 @@ function updateToolbar() {
   set('italic', editor.isActive('italic'))
   set('underline', editor.isActive('underline'))
   set('strike', editor.isActive('strike'))
+  set('smallcaps', editor.isActive('textCase', { case: 'sc' }))
+  set('uppercase', editor.isActive('textCase', { case: 'upper' }))
   set('code', editor.isActive('code'))
   set('link', editor.isActive('link'))
   set('bullet', editor.isActive('bulletList'))

@@ -251,6 +251,12 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .numbered-sections .ProseMirror h1::before { content: counter(sec); margin-right: 1em; }
 .numbered-sections .ProseMirror h2::before { content: counter(sec) '.' counter(subsec); margin-right: 1em; }
 .numbered-sections .ProseMirror h3::before { content: counter(sec) '.' counter(subsec) '.' counter(subsubsec); margin-right: 1em; }
+/* \section*{…} and friends are unnumbered */
+.numbered-sections .ProseMirror :is(h1, h2, h3)[data-star] { counter-increment: none; counter-reset: none; }
+.tc-upper { text-transform: uppercase; }
+.tc-lower { text-transform: lowercase; }
+.tc-sc { font-variant: small-caps; }
+.numbered-sections .ProseMirror :is(h1, h2, h3)[data-star]::before { content: none !important; }
 .ProseMirror .doc-title { font-size: 1.728em; font-weight: 700; text-align: center; margin: 0.3em 0 0.6em; line-height: 1.2; }
 .ProseMirror ul, .ProseMirror ol { padding-left: 2.3em; margin: 0.3em 0 0.6em; }
 .ProseMirror ul { list-style: disc; }
@@ -301,6 +307,32 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .ProseMirror:hover .page-break::after { opacity: 1; }
 .ProseMirror .page-break.ProseMirror-selectednode { border-top-color: var(--accent); }
 .ProseMirror .page-break.ProseMirror-selectednode::after { opacity: 1; color: var(--accent); }
+
+/* vertical space (\vspace, \bigskip, \vfill…): real space, labelled on hover */
+.ProseMirror .vspace {
+  position: relative; margin: 0; min-height: 0; cursor: pointer;
+  background: repeating-linear-gradient(-45deg, transparent 0 5px, rgba(47, 91, 211, 0.07) 5px 6px);
+  background-color: transparent; background-size: 0 0;
+}
+.ProseMirror .vspace::before { content: ''; position: absolute; left: 0; right: 0; top: 0; bottom: 0; min-height: 3px; border-top: 1px dashed transparent; border-bottom: 1px dashed transparent; pointer-events: none; }
+.ProseMirror:hover .vspace { background-size: auto; }
+.ProseMirror:hover .vspace::before { border-color: #d5d9e2; }
+.ProseMirror .vspace.ProseMirror-selectednode { background-size: auto; outline: 1px solid var(--accent); outline-offset: 0; }
+.ProseMirror .vspace.negative::before { border-top-color: transparent; border-bottom: 2px solid #e2a3a3; }
+.ProseMirror .vspace.fill { background-image: repeating-linear-gradient(0deg, transparent 0 4px, rgba(47, 91, 211, 0.08) 4px 5px); }
+.vspace-label, .vspace-input {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%); z-index: 2;
+  font: 11px var(--ui); color: #8b93a5; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 0; padding: 1px 6px; line-height: 16px; opacity: 0; transition: opacity 0.15s; cursor: pointer; white-space: nowrap;
+}
+.vspace-input { opacity: 1; width: 11em; color: var(--ink); cursor: text; outline: none; border-color: var(--accent); }
+.ProseMirror:hover .vspace-label, .vspace.ProseMirror-selectednode .vspace-label { opacity: 1; }
+.vspace-label:hover { color: var(--accent); border-color: var(--accent-line); }
+.vspace-grip {
+  position: absolute; left: 0; right: 0; bottom: -3px; height: 7px; cursor: ns-resize; z-index: 1;
+}
+.vspace-grip:hover, body.resizing-v .vspace.ProseMirror-selectednode .vspace-grip { border-bottom: 2px solid var(--accent); }
+body.resizing-v, body.resizing-v * { cursor: ns-resize !important; user-select: none; }
 
 /* ------------------------------------------------------------------ math */
 math-field {
@@ -662,6 +694,8 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
   .math-inline, .math-display { background: none !important; box-shadow: none !important; }
   .figure-frame { outline: none !important; }
   .ProseMirror .page-break { border: 0 !important; }
+  .ProseMirror .vspace { background: none !important; outline: none !important; }
+  .ProseMirror .vspace::before, .vspace-label, .vspace-input, .vspace-grip { display: none !important; }
   .ProseMirror .page-break::after, .ProseMirror .is-empty::before { display: none; }
   #editor .ProseMirror { caret-color: transparent; }
   /* margins straddling a page break get truncated when printing: force the break instead */
