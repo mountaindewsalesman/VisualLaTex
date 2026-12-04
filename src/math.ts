@@ -61,6 +61,104 @@ export function focusMathAt(view: EditorView, pos: number, where: 'start' | 'end
   tryFocus(0)
 }
 
+/* ---------------------------------------------------- spatial arrow keys */
+
+type Box = { i: number; b: DOMRect; depth: number }
+
+function caretBox(mf: MathfieldElement, p: number): { x: number; ref: DOMRect } | null {
+  const here = mf.getElementInfo(p)
+  if (here?.bounds && here.bounds.width > 0 && p > 0) return { x: here.bounds.right, ref: here.bounds }
+  const next = mf.getElementInfo(Math.min(p + 1, mf.lastOffset))
+  if (next?.bounds) return { x: next.bounds.left, ref: next.bounds }
+  return here?.bounds ? { x: here.bounds.right, ref: here.bounds } : null
+}
+
+/**
+ * Up/Down inside an equation go to whatever is visually above/below the caret
+ * (sum limits, fraction parts, exponents, matrix rows…), like a graphing calculator.
+ * Returns false when nothing is there, so the caller can leave the equation.
+ */
+export function moveVertically(mf: MathfieldElement, dir: -1 | 1): boolean {
+  const p = mf.position
+  const cur = caretBox(mf, p)
+  if (!cur) return false
+  const { x, ref } = cur
+  const cy = (ref.top + ref.bottom) / 2
+  const curDepth = mf.getElementInfo(p)?.depth ?? 0
+  const boxes: Box[] = []
+  // atoms that own the branch the caret is in (the \\sum of its limits, the \\frac of its parts…)
+  const owners = new Set<number>()
+  let d = curDepth
+  for (let i = 1; i <= mf.lastOffset; i++) {
+    const info = mf.getElementInfo(i)
+    const depth = info?.depth ?? 0
+    if (i > p && depth < d) {
+      owners.add(i)
+      d = depth
+    }
+    if (i === p) continue
+    const b = info?.bounds
+    if (!b || b.width <= 0 || b.height <= 0) continue
+    boxes.push({ i, b, depth })
+  }
+  const maxDx = Math.max(40, ref.height * 2.5)
+  let best: Box | null = null
+  let bestScore = Infinity
+  for (const c of boxes) {
+    if (owners.has(c.i)) continue
+    const { b } = c
+    const ccy = (b.top + b.bottom) / 2
+    // must lie on the requested side of the caret's box
+    if (dir < 0 ? !(ccy < cy - 2 && b.top < ref.top) : !(ccy > cy + 2 && b.bottom > ref.bottom)) continue
+    const dy = Math.abs(ccy - cy)
+    const dx = x < b.left ? b.left - x : x > b.right ? x - b.right : 0
+    if (dx > maxDx) continue
+    const score = dy + 3 * dx + (c.depth < curDepth ? 40 : 0)
+    if (score < bestScore) {
+      bestScore = score
+      best = c
+    }
+  }
+  if (!best) return false
+  const { b } = best
+  const tx = Math.min(Math.max(x, b.left + 0.5), b.right - 0.5)
+  let target = best.i
+  try {
+    const o = mf.getOffsetFromPoint(tx, (b.top + b.bottom) / 2)
+    const ob = o !== p ? mf.getElementInfo(o)?.bounds : undefined
+    if (ob && Math.abs((ob.top + ob.bottom) / 2 - (b.top + b.bottom) / 2) < Math.max(4, b.height / 2)) target = o
+    else if (o !== p && o >= 0 && !ob) target = o
+  } catch {
+    /* keep best.i */
+  }
+  // landing left of the first atom of a branch: prefer the branch start
+  if (x <= b.left + 0.5 && target === best.i) {
+    const prev = mf.getElementInfo(best.i - 1)
+    const pb = prev?.bounds
+    if (!pb || Math.abs((pb.top + pb.bottom) / 2 - (b.top + b.bottom) / 2) > b.height / 2) target = best.i - 1
+  }
+  if (target === p) return false
+  mf.position = target
+  return true
+}
+
+/** opening command → closing command, auto-closed like the plain ( [ { | fences */
+const AUTO_CLOSE: Record<string, string> = {
+  '\\langle': '\\rangle',
+  '\\lfloor': '\\rfloor',
+  '\\lceil': '\\rceil',
+  '\\lvert': '\\rvert',
+  '\\lVert': '\\rVert',
+  '\\Vert': '\\Vert',
+  '\\|': '\\|',
+  '\\lbrace': '\\rbrace',
+  '\\{': '\\}',
+}
+
+function suggestionsOpen() {
+  return !!document.getElementById('mathlive-suggestion-popover')?.classList.contains('is-visible')
+}
+
 function isMath(node: PMNode | null | undefined) {
   return !!node && (node.type.name === 'mathInline' || node.type.name === 'mathDisplay')
 }
@@ -161,7 +259,16 @@ function makeMathView(display: boolean) {
       return true
     }
 
-    mf.addEventListener('input', () => {
+    mf.addEventListener('input', (ev: Event) => {
+      // auto-close \\langle, \\lfloor, \\{ … typed as commands
+      if ((ev as InputEvent).inputType !== 'insertFromPaste' && mf.mode === 'math') {
+        const left = mf.getElementInfo(mf.position)?.latex?.trim()
+        const close = left && AUTO_CLOSE[left]
+        if (close) {
+          mf.executeCommand('deleteBackward')
+          mf.insert(`\\left${left}#0\\right${close}`, { format: 'latex', selectionMode: 'placeholder' })
+        }
+      }
       let v = mf.getValue()
       const norm = normalizeMath(v)
       if (norm !== v) {
@@ -186,7 +293,12 @@ function makeMathView(display: boolean) {
         const mod = e.metaKey || e.ctrlKey
         const empty = mf.getValue().trim() === ''
         let handled = true
-        if (e.key === 'Escape') exit('forward')
+        const busy = mf.mode === 'latex' || suggestionsOpen()
+        if (busy && (e.key === 'Enter' || e.key === 'Escape' || e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown')) handled = false
+        else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !mod && !e.altKey) {
+          const dir = e.key === 'ArrowUp' ? -1 : 1
+          if (!moveVertically(mf, dir)) exit(dir < 0 ? 'upward' : 'downward')
+        } else if (e.key === 'Escape') exit('forward')
         else if (e.key === 'Enter' && mod) {
           exit('forward')
           editor.commands.insertPageBreak()

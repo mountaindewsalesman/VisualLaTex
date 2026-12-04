@@ -19,6 +19,7 @@
   },
   "homepage": "https://github.com/mountaindewsalesman/VisualLaTex#readme",
   "devDependencies": {
+    "@types/nspell": "^2.1.6",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
@@ -26,6 +27,7 @@
   "dependencies": {
     "@tiptap/core": "^3.35.1",
     "@tiptap/extension-bubble-menu": "^3.35.1",
+    "@tiptap/extension-code-block-lowlight": "^3.35.1",
     "@tiptap/extension-table": "^3.35.1",
     "@tiptap/extension-text-align": "^3.35.1",
     "@tiptap/extension-text-style": "^3.35.1",
@@ -33,9 +35,13 @@
     "@tiptap/pm": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
     "@tiptap/suggestion": "^3.35.1",
+    "dictionary-en": "^4.0.0",
     "fflate": "^0.8.3",
+    "highlight.js": "^11.12.0",
     "idb-keyval": "^6.3.0",
-    "mathlive": "^0.111.4"
+    "lowlight": "^3.3.0",
+    "mathlive": "^0.111.4",
+    "nspell": "^2.1.5"
   },
   "private": true,
   "type": "module"

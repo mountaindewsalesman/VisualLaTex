@@ -5,7 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Visual LaTeX</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23224'/><text x='16' y='23' font-family='serif' font-size='20' fill='white' text-anchor='middle' font-style='italic'>∫</text></svg>" />
-  </head>
+    <script>
+    // apply the theme before first paint
+    ;(function () {
+      var t = localStorage.getItem('vlx:theme') || 'system'
+      var dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    })()
+  </script>
+</head>
   <body>
     <header class="topbar">
       <button class="icon-btn" id="docs-btn" title="Library: all projects (Ctrl+O)">
@@ -44,6 +52,9 @@
           <label>Base font <select id="set-font"><option value="10">10 pt</option><option value="11">11 pt</option><option value="12">12 pt</option></select></label>
           <label>Class <select id="set-class"><option value="article">article</option><option value="report">report</option></select></label>
           <label class="check"><input type="checkbox" id="set-number" /> Number sections</label>
+          <hr />
+          <label>Theme <select id="set-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+          <label class="check"><input type="checkbox" id="set-spell" /> Spell check (English)</label>
           <hr />
           <button id="help-btn">Keyboard shortcuts &amp; tips</button>
         </div>
@@ -186,7 +197,7 @@
           <ul>
             <li><kbd>$</kbd> starts inline math; another <kbd>$</kbd>, <kbd>Enter</kbd> or <kbd>Esc</kbd> leaves it. Select text then press <kbd>$</kbd> to turn it into math. <kbd>\$</kbd> types a literal dollar.</li>
             <li><kbd>$</kbd><kbd>$</kbd> on an empty line makes a display equation. <kbd>Shift</kbd>+<kbd>Enter</kbd> inside it adds an aligned line.</li>
-            <li>Inside math: <kbd>/</kbd> fraction, <kbd>^</kbd> superscript, <kbd>_</kbd> subscript, <kbd>sqrt</kbd>, <kbd>(</kbd> auto-sized brackets, arrow keys / <kbd>Tab</kbd> to move between slots.</li>
+            <li>Inside math: <kbd>/</kbd> fraction, <kbd>^</kbd> superscript, <kbd>_</kbd> subscript, <kbd>sqrt</kbd>, <kbd>(</kbd> <kbd>[</kbd> <kbd>{</kbd> <kbd>|</kbd> (and <code>\langle</code>, <code>\lfloor</code>, <code>\lceil</code>) open a bracket pair that closes itself; type the closing bracket to step past it. <kbd>←</kbd><kbd>→</kbd> / <kbd>Tab</kbd> move between slots; <kbd>↑</kbd><kbd>↓</kbd> go to whatever is visually above or below (sum limits, fraction parts, exponents, matrix rows).</li>
             <li>Type commands like <code>\log</code>, <code>\int</code>, <code>\alpha</code>, <code>\infinity</code>, <code>\RR</code> followed by space. Shortcuts like <code>pi</code>, <code>alpha</code>, <code>sum</code>, <code>infinity</code>, <code>&lt;=</code>, <code>-&gt;</code>, <code>+-</code> convert automatically.</li>
             <li>Arrow keys walk in and out of equations; <kbd>Backspace</kbd> after an equation steps into it.</li>
           </ul>
@@ -199,6 +210,8 @@
           </ul>
           <h4>Images &amp; layout</h4>
           <ul>
+            <li>Misspelled words get a red underline; right-click one for suggestions or to add it to your dictionary. Theme (light / dark / system) and spell check are in the settings menu.</li>
+            <li>Code blocks (<code>```</code>) and the LaTeX source view are syntax-coloured.</li>
             <li>Drag &amp; drop or paste images. Drag the image to move it, drag a corner to scale it, add a caption to make it a numbered figure.</li>
             <li>Pages flow automatically like the compiled PDF. Everything is saved in this browser; use <em>Download</em> for <code>.tex</code> / <code>.zip</code>.</li>
           </ul>

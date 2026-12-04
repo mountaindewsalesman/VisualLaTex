@@ -7,6 +7,9 @@ import TextAlign from '@tiptap/extension-text-align'
 import { TableKit } from '@tiptap/extension-table'
 import { Placeholder } from '@tiptap/extensions'
 
+import { SpellCheck, spellEnabled, setSpellEnabled } from './spell'
+import { codeEditor, languageFor, lowlight } from './highlight'
+import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks } from './math'
 import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeometry } from './pages'
 import { Figure, insertImageFiles, insertFigureFiles, assetHooks, assetEvents } from './figure'
@@ -120,7 +123,9 @@ const editor = new Editor({
       heading: { levels: [1, 2, 3] },
       link: { openOnClick: false, autolink: true, defaultProtocol: 'https' },
       trailingNode: { node: 'paragraph' },
+      codeBlock: false,
     }),
+    CodeBlockLowlight.configure({ lowlight, defaultLanguage: null }),
     Title,
     TextStyle,
     Color,
@@ -144,8 +149,9 @@ const editor = new Editor({
     SlashCommands(pickImage, includeSubfile),
     AppKeys,
     paginationExtension(pagination),
+    SpellCheck,
   ],
-  editorProps: { attributes: { spellcheck: 'true' } },
+  editorProps: { attributes: { spellcheck: 'false' } },
 })
 ;(window as any).editor = editor
 
@@ -300,6 +306,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') flushSave()
 })
 
+const textCode = codeEditor($<HTMLTextAreaElement>('#text-editor'))
 const views = { pages: $('#scroller'), text: $('#text-view'), asset: $('#asset-view') }
 function loadIntoEditor(content: JSONContent) {
   editor.commands.setContent(content, { emitUpdate: false })
@@ -328,6 +335,7 @@ function openPath(path: string) {
     active = path
     $('#text-path').textContent = path
     $<HTMLTextAreaElement>('#text-editor').value = f.text
+    textCode.setLanguage(languageFor(path))
     showView('text')
   } else if (project.assets[path]) {
     showAsset(path)
@@ -696,6 +704,24 @@ onSetting('#set-font', (el) => (settings.fontSize = Number(el.value) as DocSetti
 onSetting('#set-class', (el) => (settings.docClass = el.value as DocSettings['docClass']))
 onSetting('#set-number', (el) => (settings.numberSections = el.checked))
 
+/* app preferences (not part of the document) */
+const themeSel = $<HTMLSelectElement>('#set-theme')
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)')
+function applyTheme() {
+  const t = localStorage.getItem('vlx:theme') ?? 'system'
+  themeSel.value = t
+  document.documentElement.dataset.theme = t === 'dark' || (t === 'system' && darkQuery.matches) ? 'dark' : 'light'
+}
+themeSel.addEventListener('change', () => {
+  localStorage.setItem('vlx:theme', themeSel.value)
+  applyTheme()
+})
+darkQuery.addEventListener('change', applyTheme)
+applyTheme()
+const spellBox = $<HTMLInputElement>('#set-spell')
+spellBox.checked = spellEnabled()
+spellBox.addEventListener('change', () => setSpellEnabled(spellBox.checked))
+
 function openModal(id: string) {
   $(id).hidden = false
 }
@@ -714,16 +740,19 @@ document.addEventListener('keydown', (e) => {
 $('#help-btn').addEventListener('click', () => openModal('#help-modal'))
 
 const sourceText = $<HTMLTextAreaElement>('#source-text')
+const sourceCode = codeEditor(sourceText)
 let sourcePath = ''
 $('#source-btn').addEventListener('click', () => {
   exportReady()
   sourcePath = project.files[active]?.kind === 'tex' ? active : project.main
   sourceText.value = texFileSource(project, sourcePath).tex
+  sourceCode.setLanguage('latex')
   $('#source-title').textContent = sourcePath
   openModal('#source-modal')
   sourceText.focus()
   sourceText.setSelectionRange(0, 0)
   sourceText.scrollTop = 0
+  sourceCode.refresh()
 })
 $('#source-copy').addEventListener('click', async () => {
   await navigator.clipboard.writeText(sourceText.value)
