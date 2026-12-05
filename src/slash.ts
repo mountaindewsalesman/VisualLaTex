@@ -80,7 +80,8 @@ export function SlashCommands(pickImage: () => void, includeFile: () => void) {
         Suggestion<SlashItem>({
           editor: this.editor,
           pluginKey: new PluginKey('slash'),
-          char: '/',
+          // a backslash, as LaTeX commands (and MathLive's symbols in formulas) begin
+          char: '\\',
           startOfLine: false,
           allow: ({ state, range }) => {
             const $from = state.doc.resolve(range.from)

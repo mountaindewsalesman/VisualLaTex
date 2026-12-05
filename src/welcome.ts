@@ -18,7 +18,7 @@ Press \$\$ on an empty line for a display equation:
 
 \section{Formatting}
 
-\textbf{Bold}, \textit{italic}, \uline{underlined}, {\large bigger}, {\small smaller} and \textcolor[HTML]{C0392B}{colored} text work from the toolbar or the usual shortcuts. Type / at the start of a line for the block menu, or use Markdown shortcuts:
+\textbf{Bold}, \textit{italic}, \uline{underlined}, {\large bigger}, {\small smaller} and \textcolor[HTML]{C0392B}{colored} text work from the toolbar or the usual shortcuts. Type \textbackslash{} for the block menu (as in a formula), or use Markdown shortcuts:
 \begin{itemize}
   \item \texttt{\# } for a section, \texttt{\#\# } for a subsection
   \item \texttt{- } for a bullet list and \texttt{1. } for a numbered list

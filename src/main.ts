@@ -289,7 +289,7 @@ const editor = new Editor({
       placeholder: ({ node, editor: ed }) => {
         if (node.type.name === 'title') return 'Title'
         if (node.type.name === 'heading') return 'Heading'
-        return ed.state.doc.childCount <= 2 ? "Start typing…  '/' for blocks,  '$' for math" : "Type '/' for blocks, '$' for math"
+        return ed.state.doc.childCount <= 2 ? "Start typing…  '\\' for blocks,  '$' for math" : "Type '\\' for blocks, '$' for math"
       },
     }),
     MathInline,
