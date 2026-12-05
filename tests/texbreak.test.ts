@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { hyphenPoints, badness, breakParagraph, type Item } from '../src/texbreak'
+import overfull from './overfull-par.json'
 
 const hy = (w: string) => {
   const pts = hyphenPoints(w)
@@ -36,5 +37,14 @@ describe('TeX badness and breaking', () => {
     // three words (36 natural, stretch 6) set to 40 with badness 29; four (49) cannot shrink to 40
     expect(r.lines.length).toBe(3)
     expect(r.lines.every((l) => l.badness <= 200)).toBe(true)
+  })
+  it("sets an overfull line when nothing else is left, as TeX's final pass does (§854)", () => {
+    // a paragraph with a formula too wide to fit after any feasible break ("... the inequality becomes
+    // $x^2 + 2xy + y^2 \le x^2 + 2|xy| + y^2$"): with several breaks active, the last one left must still
+    // be taken with an overfull line, as TeX does, rather than the paragraph getting no breaks at all
+    const { width, items } = overfull as { width: number; items: Item[] }
+    const r = breakParagraph(items, width)
+    expect(r).not.toBeNull()
+    expect(r!.lines.map((l) => l.badness)).toEqual([0, 10001, 10, 9, 0])
   })
 })

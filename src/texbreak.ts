@@ -224,7 +224,7 @@ export function breakParagraph(items: Item[], width: number, P: Params = LATEX_P
         let deactivate = false
         if (bad > INF_BAD || pi <= -10000) {
           // §854: in the final pass, an overfull line is accepted when nothing else is left
-          if (finalPass && minD === AWFUL && actives.length === 1 && keep.length === 0 && bad > INF_BAD) artificial = true
+          if (finalPass && minD === AWFUL && ai === actives.length - 1 && keep.length === 0 && bad > INF_BAD) artificial = true
           else if (bad > threshold) continue // deactivated
           deactivate = true
         } else if (bad > threshold) {
