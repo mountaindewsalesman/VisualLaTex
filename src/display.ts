@@ -326,7 +326,20 @@ function placeFormula(el: HTMLElement, tags: HTMLElement[], leqno: boolean): Mov
     const tagW = tags.length ? tags[0].getBoundingClientRect().width : 0
     entries.forEach((en, i) => {
       const c = (en.children[1] as HTMLElement | undefined) ?? en
-      const cr = c.getBoundingClientRect()
+      // each row is an \hbox to the line's width: one too wide is squeezed, by \medmuskip's shrink (4mu)
+      const meds = Array.from(c.querySelectorAll<HTMLElement>(`:scope > span[style="${MED_SKIP}"], :scope > span[data-med]`))
+      for (const m of meds) {
+        m.dataset.med = ''
+        m.style.width = '0.23em'
+      }
+      let cr = c.getBoundingClientRect()
+      // the first row has \multlinegap on its left, the last on its right (or \multlinetaggap and the number)
+      const room = z - (i === 0 ? gap : 0) - (i === n - 1 ? gap : 0)
+      if (cr.width > room && meds.length) {
+        const cut = Math.min((4 / 18) * fs, (cr.width - room) / meds.length)
+        for (const m of meds) m.style.width = `calc(0.23em - ${cut.toFixed(3)}px)`
+        cr = c.getBoundingClientRect()
+      }
       const tagHere = tags.length > 0 && i === (leqno ? 0 : n - 1)
       // amsmath's \mmeasure@: the number goes on its own line when the row, the number and \multlinetaggap
       // are wider than the line
