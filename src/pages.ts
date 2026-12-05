@@ -445,6 +445,9 @@ const key = new PluginKey<DecorationSet>('pagination')
  * would cross the bottom margin of a page (or follows a manual page break) gets
  * a top margin pushing it onto the next sheet.
  */
+/** our line positions drift from TeX's by up to ~0.5pt by a page's foot: a baseline that close still fits */
+const SLACK = 1
+
 export function createPagination(opts: {
   container: HTMLElement
   sheets: HTMLElement
@@ -633,12 +636,12 @@ export function createPagination(opts: {
     const breakCost = (k: number, own: number, base: number, y: number, penalty: number): number => {
       const lim = limit(k, own)
       const gl = glueBetween(glue, pageStart[k] ?? -Infinity, y)
-      if (base <= lim + 0.5) return cost(badness(Math.max(0, lim - base), gl.t), penalty)
+      if (base <= lim + SLACK) return cost(badness(Math.max(0, lim - base), gl.t), penalty)
       return base - lim <= gl.s ? cost(badness(base - lim, gl.s), penalty) : Infinity
     }
     const decide = (k: number, own: number, base: number, y: number, penBefore: number, penAfter: number): boolean => {
       const lim = limit(k, own)
-      if (base <= lim + 0.5) return true
+      if (base <= lim + SLACK) return true
       const from = pageStart[k] ?? -Infinity
       const over = base - lim
       const shrink = glueBetween(glue, from, y).s
@@ -673,7 +676,7 @@ export function createPagination(opts: {
       } else if (top < contentTop(k) - 0.5 && i > 0) {
         // landed in a top margin / gap after an oversized block
         target = contentTop(k)
-      } else if (top + h - lineDepth > limit(k, own) + 0.5 && top > contentTop(k) + 1 && !it.manual) {
+      } else if (top + h - lineDepth > limit(k, own) + SLACK && top > contentTop(k) + 1 && !it.manual) {
         // a paragraph is split between pages at a line, an environment or a list between or inside
         // its children; anything else goes on this page whole or moves to the next
         const penB = penaltyBefore(it.el, items[i - 1]?.el)
@@ -753,7 +756,7 @@ export function createPagination(opts: {
         // \\textheight: the line's descent may hang below)
         const costBefore = (j: number) => breakCost(page, own, baseOf(j - 1, shift), lines[j - 1].bottom, pen(j))
         const before = last && last.page === k ? last : null
-        const natural = (j: number) => baseOf(j, shift) <= limit(page, own) + 0.5
+        const natural = (j: number) => baseOf(j, shift) <= limit(page, own) + SLACK
         const feasible = (j: number) => breakCost(page, own, baseOf(j, shift), lines[j].bottom, 0) < Infinity
         /** the first line on the current page */
         let first = 0
@@ -826,7 +829,7 @@ export function createPagination(opts: {
         const penB = j ? penaltyBefore(c.el, prev.el) : penBefore
         const penA = j < kids.length - 1 ? penaltyBefore(kids[j + 1].el, c.el) : penAfter
         const bottom = c.bottom + off + shift - lineDepth
-        if (bottom <= limit(page, own) + 0.5) {
+        if (bottom <= limit(page, own) + SLACK) {
           setLast(bottom, c.bottom)
           continue
         }
