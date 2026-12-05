@@ -171,7 +171,7 @@ function inline(nodes: JSONContent[] | undefined, ctx: Ctx): string {
         out += i === 0 ? '\\mbox{}\\\\\n' : '\\\\\n'
         break
       case 'footnote':
-        out += `\\footnote{${String(n.attrs?.latex ?? '')}}`
+        out += `\\${n.attrs?.thanks ? 'thanks' : 'footnote'}{${String(n.attrs?.latex ?? '')}}`
         break
       case 'rawInline': {
         const l = String(n.attrs?.latex ?? '')

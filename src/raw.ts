@@ -242,6 +242,8 @@ export function renderInlineCommand(latex: string): { html: string; kind: string
     const px = Math.max(0, parseLength(a0, 16).px)
     return { html: `<span class="vsp-strut" style="height: calc(1.2em + ${px.toFixed(1)}px)"></span>`, kind: 'vsp' }
   }
+  // \and between authors: a gap (the stylesheet spaces it, see front.ts)
+  if (name === 'and' && !args.length) return { html: '', kind: 'and' }
   if (name === 'today') return { html: esc(new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })), kind: 'text' }
   if (name === 'label') return { html: `⌖ ${esc(a0)}`, kind: 'label' }
   if (/^(ref|eqref|autoref|cref|Cref|nameref|pageref|vref|cpageref)$/.test(name)) return { html: (name === 'eqref' ? `(${esc(a0)})` : `→ ${esc(a0)}`), kind: 'ref' }

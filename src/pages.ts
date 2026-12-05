@@ -101,7 +101,7 @@ interface Piece {
 export interface Note {
   html: string
   /** printed number, or null for unnumbered notes such as amsart's date */
-  num: number | null
+  num: number | string | null
   h: number
 }
 
@@ -466,7 +466,7 @@ export function createPagination(opts: {
   sheets: HTMLElement
   geometry: () => PageGeometry
   /** footnotes a top-level node puts on its page; counter numbers them in order */
-  notes?: (node: PMNode, counter: { n: number }) => Note[]
+  notes?: (node: PMNode, counter: { n: number; s?: number }) => Note[]
   /** running heads from the second page on (amsart's headings): the centred text of even and odd pages */
   heads?: () => { even: string; odd: string } | null
 }) {
@@ -577,7 +577,7 @@ export function createPagination(opts: {
     const contentTop = (k: number) => k * pitch + g.margin
     const contentBottom = (k: number) => k * pitch + g.height - (g.bottom ?? g.margin)
 
-    const counter = { n: 0 }
+    const counter: { n: number; s?: number } = { n: 0 }
     opts.container.classList.add('measuring')
     markShortDisplays(opts.container)
     const items: Item[] = []

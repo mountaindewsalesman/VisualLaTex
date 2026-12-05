@@ -160,3 +160,56 @@ export function planHeadingAfterHeading(first: 'section' | 'subsection' | 'subsu
   const [s2, bs2] = z[SECTION_SPECS[second].size]
   return skipPt(SECTION_SPECS[first].after, z)[0] + bs2 - below(bs1, s1, true) - above(bs2, s2, true)
 }
+
+/**
+ * \maketitle of article.cls (not twocolumn, not titlepage):
+ *
+ *   \newpage \null \vskip 2em
+ *   \begin{center}
+ *     {\LARGE \@title \par}  \vskip 1.5em
+ *     {\large \lineskip .5em \begin{tabular}[t]{c} \@author \end{tabular}\par}  \vskip 1em
+ *     {\large \@date}
+ *   \end{center} \par \vskip 1.5em
+ *
+ * Distances between baselines, checked against the page's vertical list (\tracingoutput, \showbox):
+ *   first line (\null) at \topskip; title: 2em + \baselineskip(\LARGE); authors: 1.5em + \baselineskip(\large)
+ *   (the tabular's rows are \baselineskip apart, its depth is .3\baselineskip below the last row);
+ *   date: depth of the tabular + 1em + \lineskip (1pt; \baselineskip(\normalsize) is smaller than depth +
+ *   height) + the date's height; then \end{center} adds \topsep+\partopsep and \vskip 1.5em.
+ */
+export interface TitlePlan {
+  title: { size: number; lineHeight: number; marginTop: number }
+  author: { size: number; lineHeight: number; marginTop: number }
+  date: { size: number; lineHeight: number; marginTop: number }
+  /** distance (pt) from the last baseline of the block to the next block's: glue (without that block's \baselineskip) */
+  afterGlue: number
+  /** \topsep + \partopsep (pt): natural, plus, minus (a list, \begin{center}, quotation) */
+  topsep: Skip
+}
+
+/** \topsep + \partopsep of size10/11/12.clo at \normalsize */
+export const TOPSEP: Record<10 | 11 | 12, Skip> = { 10: [10, 3, 5], 11: [12, 4, 6], 12: [13, 6, 8] }
+
+export function planTitle(z: StdSize, zk: 10 | 11 | 12): TitlePlan {
+  const [sL, bsL] = z.LARGE
+  const [sl, bsl] = z.large
+  const em = z.em
+  const topsep = TOPSEP[zk]
+  return {
+    title: { size: sL, lineHeight: bsL, marginTop: z.topskip + 2 * em + bsL - above(bsL, sL) },
+    author: { size: sl, lineHeight: bsl, marginTop: 1.5 * em + bsl - below(bsL, sL) - above(bsl, sl) },
+    // the author box (n rows) is CSS-tall n * \baselineskip, TeX's tabular is (n-1) * \baselineskip + .3 \baselineskip deep
+    date: { size: sl, lineHeight: bsl, marginTop: above(bsl, sl) - 0.7 * bsl + em + 1 + 0.683 * sl - above(bsl, sl) },
+    afterGlue: topsep[0] + 1.5 * em,
+    topsep,
+  }
+}
+
+/** the \small abstract: heading to first line is \topsep+\partopsep - .5em (of bold \small, \vspace{-.5em}) + \baselineskip */
+export function planAbstract(z: StdSize, zk: 10 | 11 | 12) {
+  const [ss, bss] = z.small
+  // quad of cmbx9 (1.183319), cmbx10 (1.149994) at \small's size
+  const quadBx = ss < 9.5 ? 1.183319 * ss : 1.149994 * ss
+  const ts = TOPSEP[zk]
+  return { size: ss, lineHeight: bss, headGap: ts[0] - 0.5 * quadBx, topsep: ts }
+}

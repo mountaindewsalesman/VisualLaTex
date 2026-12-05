@@ -1,6 +1,6 @@
 import { theoremCounterCss } from './envs'
 import { parseLength } from './vspace'
-import { PX, STD_SIZE, planHeading, planHeadingAfterHeading, planRunIn } from './sectioning'
+import { PX, STD_SIZE, above, below, planAbstract, planHeading, planHeadingAfterHeading, planRunIn, planTitle } from './sectioning'
 
 /*
  * How the document class and heading packages style titles and headings, so
@@ -348,7 +348,7 @@ const STD_SKIP: Record<number, number> = { 9: 11, 10: 12, 10.95: 13.6, 12: 14.5,
  * class sets them (heading sizes in em of the body font; spacing calibrated
  * against pdflatex output).
  */
-export const STD_TUNE = { listTop: 0.96, listBottom: 0.65, item: 0.96, title: 3.39, author: 1.32, date: 0.9, afterTitle: 2.42, secBefore: 1.57, secAfter: 0.92, subBefore: 1.27, subAfter: 0.71 }
+export const STD_TUNE = { listTop: 0.96, listBottom: 0.65, item: 0.96 }
 function standardClassCss(S: string, size: number, fontPx: number): string[] {
   const z = STD_SIZES[size >= 12 ? 12 : size === 11 ? 11 : 10]
   const body = size >= 12 ? 12 : size === 11 ? 10.95 : 10
@@ -356,21 +356,51 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
   const lh = (pt: number) => Math.round(((STD_SKIP[pt] ?? pt * 1.2) / pt) * 1000) / 1000
   const px = (e: number) => `${Math.round(e * fontPx * 100) / 100}px`
   const T = STD_TUNE
-  const Z = STD_SIZE[size >= 12 ? 12 : size === 11 ? 11 : 10]
+  const zk = size >= 12 ? 12 : size === 11 ? 11 : 10
+  const Z = STD_SIZE[zk]
+  const TP = planTitle(Z, zk)
+  const AB = planAbstract(Z, zk)
+  const pxp = (pt: number) => `${Math.round(pt * PX * 1000) / 1000}px`
   const P = { section: planHeading('section', Z), subsection: planHeading('subsection', Z), subsubsection: planHeading('subsubsection', Z) }
+  // the last block of the title (what \@maketitle ends with), by what is below its last baseline, and what follows it
+  const lasts: [string, number][] = [
+    ['.doc-title:not(:has(+ p[data-role]))', below(TP.title.lineHeight, TP.title.size)],
+    ['p[data-role="author"]:not(:has(+ p[data-role="date"]))', below(TP.author.lineHeight, TP.author.size)],
+    ['p[data-role="date"]', below(TP.date.lineHeight, TP.date.size)],
+  ]
+  const [nS, nBS] = Z.normalsize
+  const bBody = below(nBS, nS)
+  const afterTitle = lasts.flatMap(([sel, bl]) => [
+    // a paragraph: the glue, then its line's \baselineskip
+    `${S} ${sel} + p:not([data-role]) { margin-top: ${pxp(TP.afterGlue + bBody - bl)}; }`,
+    // the abstract: \topsep+\partopsep again, its head set at \small's \baselineskip
+    `${S} ${sel} + .env-block[data-env="abstract"] { margin-top: ${pxp(TP.afterGlue + TP.topsep[0] + AB.lineHeight - above(AB.lineHeight, AB.size, true) - bl)}; }`,
+    // a heading: \addvspace{beforeskip} merges with the 1.5em (the larger stays) and the \baselineskip of its style
+    ...(['section', 'subsection', 'subsubsection'] as const).map(
+      (k, i) => `${S} ${sel} + h${i + 1}:not([data-cmd]) { margin-top: ${pxp(TP.topsep[0] + Math.max(1.5 * Z.em, P[k].glueAbove[0]) + P[k].lineHeight - above(P[k].lineHeight, P[k].size, true) - bl)}; }`,
+    ),
+  ])
   // how much lower a heading's baseline sits in its line box than a body line's (calibrated)
   const bodyLh = ({ 10: 12, 10.95: 13.6, 12: 14.5 } as Record<number, number>)[body]
   const topAdj = (pt: number, lineH: number) => `${Math.round(((lineH * pt - bodyLh) / 2 + 0.388 * (pt - body)) * (96 / 72.27) * 100) / 100}px`
   return [
-    // \maketitle: \vskip 2em, {\LARGE title}, \vskip 1.5em, {\large authors}, \vskip 1em, {\large date}, \vskip 1.5em
-    `${S} .doc-title { font-size: ${em(z.LARGE)}; ${lmFont(z.LARGE)}; font-weight: 400; line-height: ${lh(z.LARGE)}; margin: ${px(T.title)} 0 0; }`,
-    `${S} p[data-role="author"] { font-size: ${em(z.large)}; ${lmFont(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.author)} 0 0; text-indent: 0; white-space: pre-wrap; }`,
-    `${S} p[data-role="date"] { font-size: ${em(z.large)}; ${lmFont(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.date + 0.55)} 0 0; text-indent: 0; text-align: center; }`,
-    `${S} :is(.doc-title, p[data-role="author"], p[data-role="date"]):not(:has(+ p[data-role])) { margin-bottom: ${px(T.afterTitle)}; }`,
-    `${S} :is(p[data-role="author"], p[data-role="date"]) + p[data-role="date"] { margin-top: ${px(T.date)}; }`,
-    // abstract: centred bold heading, then a \small quotation
-    `${S} .env-block[data-env="abstract"] { border: 0; padding: 0; margin: 0 ${px(2.5)} 0; font-size: ${em(z.small)}; ${lmFont(z.small)}; line-height: ${lh(z.small)}; }`,
-    `${S} .env-block[data-env="abstract"] > .env-head { display: block; text-align: center; margin-bottom: 0.67em; }`,
+    // \maketitle (sectioning.ts planTitle): \vskip 2em, {\LARGE title}, \vskip 1.5em, {\large authors}, \vskip 1em, {\large date},
+    // then \end{center}'s \topsep+\partopsep and \vskip 1.5em. Margins give the baseline distances of that vertical list.
+    `${S} .doc-title { font-size: ${em(TP.title.size)}; ${lmFont(TP.title.size)}; font-weight: 400; line-height: ${pxp(TP.title.lineHeight)}; margin: ${pxp(TP.title.marginTop)} 0 0; }`,
+    // each author is a tabular column (front.ts): a centred line of columns, top-aligned, the \and between them 1em plus .17fil
+    `${S} p[data-role="author"] { display: flex; justify-content: center; align-items: flex-start; font-size: ${em(TP.author.size)}; ${lmFont(TP.author.size)}; line-height: ${pxp(TP.author.lineHeight)}; margin: ${pxp(TP.author.marginTop)} 0 0; text-indent: 0; }`,
+    `${S} p[data-role="author"]::before, ${S} p[data-role="author"]::after { content: ''; flex: 1 1 0; }`,
+    `${S} p[data-role="author"] > .au-col { display: block; flex: 0 0 auto; text-align: center; white-space: nowrap; padding: 0 ${pxp(6)}; }`,
+    `${S} p[data-role="author"] > .raw-and { display: block; flex: 0.17 1 ${pxp(Z.em)}; min-width: 0; font-size: 0; }`,
+    `${S} p[data-role="date"] { font-size: ${em(TP.date.size)}; ${lmFont(TP.date.size)}; line-height: ${pxp(TP.date.lineHeight)}; margin: ${pxp(TP.date.marginTop)} 0 0; text-indent: 0; text-align: center; }`,
+    `${S} p[data-role="author"] + p[data-role="date"] { margin-top: ${pxp(TP.date.marginTop)}; }`,
+    // the author box is a row of n * \baselineskip, TeX's tabular is (n-1) * \baselineskip + .3\baselineskip deep: date and what
+    // follows are placed from the last row's baseline
+    `${S} .doc-title:has(+ p[data-role="author"]) { margin-bottom: 0; }`,
+    ...afterTitle,
+    // abstract: centred bold heading, \small quotation between margins of 2.5em
+    `${S} .env-block[data-env="abstract"] { border: 0; padding: 0; margin: ${pxp(TP.topsep[0] + AB.lineHeight - above(AB.lineHeight, AB.size, true))} ${px(2.5)} 0; font-size: ${em(AB.size)}; ${lmFont(AB.size)}; line-height: ${pxp(AB.lineHeight)}; }`,
+    `${S} .env-block[data-env="abstract"] > .env-head { display: block; text-align: center; margin-bottom: ${pxp(AB.headGap)}; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-name { font: inherit; font-weight: 700; color: inherit; letter-spacing: 0; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-tag { position: absolute; right: -2.5em; top: 0; }`,
     `${S} .env-block[data-env="abstract"] > .env-body > p { text-indent: 1.5em; }`,

@@ -148,15 +148,16 @@ export const Footnote = Node.create({
   atom: true,
   selectable: true,
   addAttributes() {
-    return { latex: { default: '' } }
+    // thanks: \thanks in \maketitle, marked with symbols and not counted among the footnotes
+    return { latex: { default: '' }, thanks: { default: false } }
   },
   parseHTML() {
-    return [{ tag: 'span[data-footnote]', getAttrs: (el) => ({ latex: (el as HTMLElement).dataset.footnote ?? '' }) }]
+    return [{ tag: 'span[data-footnote]', getAttrs: (el) => ({ latex: (el as HTMLElement).dataset.footnote ?? '', thanks: (el as HTMLElement).hasAttribute('data-thanks') }) }]
   },
   renderHTML({ node, HTMLAttributes }) {
-    return ['span', mergeAttributes(HTMLAttributes, { 'data-footnote': node.attrs.latex, class: 'fn-mark' })]
+    return ['span', mergeAttributes(HTMLAttributes, { 'data-footnote': node.attrs.latex, class: 'fn-mark', ...(node.attrs.thanks ? { 'data-thanks': '' } : {}) })]
   },
-  renderText: ({ node }) => `\\footnote{${node.attrs.latex}}`,
+  renderText: ({ node }) => `\\${node.attrs.thanks ? 'thanks' : 'footnote'}{${node.attrs.latex}}`,
   addNodeView() {
     return ({ node, editor, getPos }: { node: PMNode; editor: Editor; getPos: () => number | undefined }) => {
       let current = node
@@ -166,6 +167,8 @@ export const Footnote = Node.create({
       const paint = () => {
         dom.title = `Footnote: ${current.attrs.latex}\nClick to edit`
         dom.dataset.footnote = current.attrs.latex
+        if (current.attrs.thanks) dom.dataset.thanks = ''
+        else delete dom.dataset.thanks
       }
       paint()
       const open = () =>

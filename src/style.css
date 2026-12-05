@@ -282,7 +282,7 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
   hyphens: auto;
   -webkit-hyphens: auto;
   word-wrap: break-word;
-  counter-reset: sec subsec subsubsec eq fig fn tab;
+  counter-reset: sec subsec subsubsec eq fig fn fnsym tab;
   caret-color: #000;
 }
 #pages:not(.measuring) .ProseMirror > .pb, #pages:not(.measuring) .ProseMirror .pb-in { margin-top: var(--pb) !important; }
@@ -303,7 +303,11 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .footnotes .fn sup { font-size: 0.7em; margin-right: 0.1em; }
 .fn-measure { position: absolute; visibility: hidden; left: -9999px; top: 0; }
 .ProseMirror sup.fn-mark { white-space: nowrap; cursor: pointer; font-size: 0.7em; line-height: 0; vertical-align: 0.6em; }
+@counter-style thanks-symbol { system: fixed; symbols: '∗' '†' '‡' '§' '¶' '‖' '∗∗' '††' '‡‡'; fallback: decimal; }
 .ProseMirror sup.fn-mark::before { counter-increment: fn; content: counter(fn); }
+/* \thanks: \@fnsymbol marks, set with \rlap (no width) */
+.ProseMirror sup.fn-mark[data-thanks]::before { counter-increment: fnsym; content: counter(fnsym, thanks-symbol); }
+.ProseMirror sup.fn-mark[data-thanks] { display: inline-block; width: 0; overflow: visible; }
 .ProseMirror sup.fn-mark:hover, .ProseMirror sup.fn-mark.selected { color: var(--accent); outline: 1px solid var(--accent-line); }
 .fn-editor { position: fixed; z-index: 60; width: 360px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,0.15); padding: 6px; }
 .fn-editor textarea { width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 0; font: 14px var(--paper-font); color: var(--ink); background: var(--surface); padding: 6px; resize: vertical; outline: none; }
