@@ -15,6 +15,7 @@ import { Vspace } from './vspace'
 import { TextCaseMark } from './textcase'
 import { Footnote, textLatexToHtml } from './footnote'
 import { applyClassStyle, dateAsFootnote } from './classstyle'
+import { DescLabel, labelText } from './lists'
 import { marginsFromPreamble, type Margins } from './geometry'
 import { setEnvNamesFromPreamble } from './envs'
 import { SpellCheck, spellEnabled, setSpellEnabled, setDocumentDictionary } from './spell'
@@ -195,6 +196,34 @@ const LatexAttrs = Extension.create({
         },
       },
       {
+        types: ['bulletList'],
+        attributes: {
+          // \begin{description}: labels are bold runs, no bullets
+          desc: { default: null, renderHTML: (a) => (a.desc ? { 'data-desc': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-desc') ? true : null) },
+        },
+      },
+      {
+        types: ['bulletList', 'orderedList', 'blockquote'],
+        attributes: {
+          // the list began in a paragraph (horizontal mode): no \partopsep around it
+          hm: { default: null, renderHTML: (a) => (a.hm ? { 'data-hm': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-hm') ? true : null) },
+        },
+      },
+      {
+        types: ['listItem'],
+        attributes: {
+          // \item[label] of itemize / enumerate: the label as written
+          lbl: { default: null, renderHTML: (a) => (a.lbl ? { 'data-lbl': labelText(String(a.lbl)), 'data-lbl-tex': a.lbl } : {}), parseHTML: (el) => el.getAttribute('data-lbl-tex') },
+        },
+      },
+      {
+        types: ['blockquote'],
+        attributes: {
+          // quote, quotation or verse
+          kind: { default: null, renderHTML: (a) => (a.kind ? { 'data-kind': a.kind } : {}), parseHTML: (el) => el.getAttribute('data-kind') },
+        },
+      },
+      {
         types: ['title'],
         attributes: {
           maketitle: { default: null, renderHTML: (a) => (a.maketitle ? { 'data-maketitle': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-maketitle') ? true : null) },
@@ -257,6 +286,7 @@ const editor = new Editor({
     RawBlock,
     Vspace,
     TextCaseMark,
+    DescLabel,
     Footnote,
     RawInline,
   ],

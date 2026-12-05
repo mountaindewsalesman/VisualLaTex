@@ -301,8 +301,161 @@ function isMath(node: PMNode | null | undefined) {
 
 type ExitDir = 'forward' | 'backward' | 'upward' | 'downward'
 
+/** what the line breaker (texbreak.ts) asks of an inline formula it breaks across lines */
+interface Split {
+  /** the children of .ML__base (top-level operators) the formula is broken after */
+  cuts: number[]
+  /** what each \\medmuskip and \\thickmuskip gains in each part (px) */
+  parts: { med: number; thick: number }[]
+}
+
+function splitOf(decorations: readonly Decoration[] | undefined): string | null {
+  for (const d of decorations ?? []) if ((d as any).spec?.texSplit) return (d as any).spec.texSplit as string
+  return null
+}
+
+/** a page break (pages.ts) before a part of the formula: the part and the gap to put before it */
+interface PieceGap {
+  piece: number
+  key: string
+  build: () => HTMLElement
+}
+
+function gapOf(decorations: readonly Decoration[] | undefined): PieceGap | null {
+  for (const d of decorations ?? []) if ((d as any).spec?.pageGap) return (d as any).spec.pageGap as PieceGap
+  return null
+}
+
+/**
+ * An inline formula broken across lines, as TeX breaks one after a binary operator or a relation:
+ * each part is a copy of the math field's rendering (its shadow tree, with MathLive's stylesheets)
+ * clipped to the part's stretch of the formula, the parts separated by a line break. The math field
+ * itself stays in the page, invisible and out of the flow (the line breaker measures it); it is shown
+ * whole while it is edited.
+ */
+class SplitView {
+  key = ''
+  private els: HTMLElement[] = []
+  private hosts: HTMLElement[] = []
+  private split: Split | null = null
+  private gap: PieceGap | null = null
+  private gapEl: HTMLElement | null = null
+  constructor(
+    private dom: HTMLElement,
+    private mf: MathfieldElement,
+  ) {}
+
+  /** a page break before a part: the page's gap goes before it (after the line break) */
+  setGap(g: PieceGap | null) {
+    if (g && this.gap && g.key === this.gap.key && g.piece === this.gap.piece && this.gapEl?.isConnected) return
+    this.gapEl?.remove()
+    this.gapEl = null
+    this.gap = g
+    const before = g ? this.hosts[g.piece]?.parentElement : null
+    if (!g || !before) return
+    this.gapEl = g.build()
+    before.before(this.gapEl)
+  }
+
+  clear() {
+    this.gapEl?.remove()
+    this.gapEl = null
+    for (const e of this.els) e.remove()
+    this.els = []
+    this.hosts = []
+    this.split = null
+    this.key = ''
+    this.dom.classList.remove('tex-split')
+  }
+
+  /** whether the math field's rendering has the operators the split is at */
+  private valid(sp: Split) {
+    const kids = this.mf.shadowRoot?.querySelector('.ML__base')?.children
+    if (!kids) return false
+    return sp.cuts.every((c) => kids[c + 1]?.getAttribute('style')?.startsWith('display:inline-block;width:') && kids[c + 2])
+  }
+
+  /** shows the formula in the parts `key` (a JSON Split) asks for; false if its rendering is not there yet */
+  show(key: string | null): boolean {
+    if (!key) {
+      if (this.key) this.clear()
+      return true
+    }
+    const sp = JSON.parse(key) as Split
+    const root = this.mf.shadowRoot
+    const src = root?.querySelector('.ML__container')
+    if (!root || !src || !this.valid(sp)) {
+      this.clear()
+      return false
+    }
+    this.clear()
+    for (let j = 0; j < sp.parts.length; j++) {
+      if (j) {
+        const br = document.createElement('span')
+        br.className = 'tex-br math-br'
+        br.append(document.createElement('br'))
+        this.dom.append(br)
+        this.els.push(br)
+      }
+      const wrap = document.createElement('span')
+      wrap.className = 'ml-piece'
+      const host = document.createElement('span')
+      host.className = 'ml-piece-in'
+      host.style.setProperty('--tex-med', `${sp.parts[j].med}px`)
+      host.style.setProperty('--tex-thick', `${sp.parts[j].thick}px`)
+      const sr = host.attachShadow({ mode: 'open' })
+      sr.adoptedStyleSheets = root.adoptedStyleSheets
+      const copy = src.cloneNode(true) as HTMLElement
+      copy.style.visibility = ''
+      for (const x of copy.querySelectorAll('.ML__toggles, .ML__caret, [part=keyboard-sink]')) x.remove()
+      // only the part's atoms are drawn (the others keep their place), so a printed page has its text once
+      const kids = copy.querySelector('.ML__base')?.children ?? []
+      const from = j ? sp.cuts[j - 1] + 2 : 0
+      const to = j < sp.cuts.length ? sp.cuts[j] : kids.length - 1
+      for (let i = 0; i < kids.length; i++) if (i < from || i > to) (kids[i] as HTMLElement).style.visibility = 'hidden'
+      sr.append(copy)
+      wrap.append(host)
+      this.dom.append(wrap)
+      this.els.push(wrap)
+      this.hosts.push(host)
+    }
+    this.split = sp
+    this.key = key
+    this.dom.classList.add('tex-split')
+    this.measure()
+    this.setGap(this.gap)
+    return true
+  }
+
+  /** clips each part to its stretch of the formula: from the start of the atom after the break to the end of the operator before the next */
+  measure() {
+    const sp = this.split
+    if (!sp) return
+    this.hosts.forEach((host, j) => {
+      const sr = host.shadowRoot!
+      const latex = sr.querySelector('.ML__latex')
+      const kids = sr.querySelector('.ML__base')?.children
+      if (!latex || !kids) return
+      const L = latex.getBoundingClientRect()
+      const from = j ? kids[sp.cuts[j - 1] + 2].getBoundingClientRect().left - L.left : 0
+      const to = j < sp.cuts.length ? kids[sp.cuts[j]].getBoundingClientRect().right - L.left : L.width
+      const wrap = host.parentElement!
+      wrap.style.width = `${Math.max(0, to - from)}px`
+      host.style.marginLeft = `${-from}px`
+      // the formula's own ends may overhang (an italic f); a cut is clipped exactly
+      wrap.style.clipPath = `inset(-3em ${j < sp.cuts.length ? 0 : '-1em'} -3em ${j ? 0 : '-1em'})`
+    })
+  }
+
+  /** where in the formula a point of a part is (clientX, clientY), from the formula's top left */
+  formulaPoint(host: HTMLElement, x: number, y: number): { x: number; y: number } | null {
+    const a = host.shadowRoot?.querySelector('.ML__latex')?.getBoundingClientRect()
+    return a ? { x: x - a.left, y: y - a.top } : null
+  }
+}
+
 function makeMathView(display: boolean) {
-  return ({ node, editor, getPos }: { node: PMNode; editor: Editor; getPos: () => number | undefined }) => {
+  return ({ node, editor, getPos, decorations }: { node: PMNode; editor: Editor; getPos: () => number | undefined; decorations?: readonly Decoration[] }) => {
     let current = node
     const dom = document.createElement(display ? 'div' : 'span')
     dom.className = display ? 'math-display' : 'math-inline'
@@ -314,6 +467,43 @@ function makeMathView(display: boolean) {
     mf.addEventListener('mount', () => configureMathfield(mf), { once: true })
     mf.value = node.attrs.latex
     dom.append(mf)
+
+    // an inline formula the line breaker breaks across lines
+    const split = display ? null : new SplitView(dom, mf)
+    let wantSplit: string | null = null
+    let splitRaf = 0
+    const showSplit = () => {
+      cancelAnimationFrame(splitRaf)
+      if (!split || split.show(wantSplit)) return
+      // the math field has not drawn its new value yet
+      splitRaf = requestAnimationFrame(() => split.show(wantSplit))
+    }
+    if (split) {
+      wantSplit = splitOf(decorations)
+      split.setGap(gapOf(decorations))
+      if (wantSplit) requestAnimationFrame(showSplit)
+      // a click on a part edits the formula, whole, with the caret where the click was
+      dom.addEventListener('mousedown', (ev) => {
+        const e = ev as MouseEvent
+        const host = (e.target as Element | null)?.closest?.('.ml-piece-in') as HTMLElement | null
+        if (!host || e.button !== 0) return
+        e.preventDefault()
+        e.stopPropagation()
+        const p = split.formulaPoint(host, e.clientX, e.clientY)
+        // the math field is shown whole in the formula's place
+        dom.classList.add('editing')
+        const sink = mf.shadowRoot?.querySelector('[part=keyboard-sink]') as HTMLElement | null
+        sink?.focus({ preventScroll: true })
+        mf.focus()
+        const b = mf.shadowRoot?.querySelector('.ML__latex')?.getBoundingClientRect()
+        if (!p || !b) return
+        try {
+          mf.position = mf.getOffsetFromPoint(b.left + p.x, b.top + p.y)
+        } catch {
+          /* leave the caret at the end */
+        }
+      })
+    }
 
     let numBtn: HTMLButtonElement | null = null
     if (display) {
@@ -531,10 +721,24 @@ function makeMathView(display: boolean) {
 
     return {
       dom,
-      update(n: PMNode) {
+      update(n: PMNode, decos?: readonly Decoration[]) {
         if (n.type !== current.type) return false
+        const changed = n.attrs.latex !== current.attrs.latex
         current = n
         if (mf.getValue() !== n.attrs.latex) mf.setValue(n.attrs.latex, { silenceNotifications: true })
+        if (split) {
+          const want = splitOf(decos)
+          if (changed) {
+            // the parts are copies of what the math field draws, which it draws again in the next frame
+            split.clear()
+            wantSplit = want
+            if (want) requestAnimationFrame(showSplit)
+          } else if (want !== wantSplit || want !== split.key) {
+            wantSplit = want
+            showSplit()
+          } else split.measure()
+          split.setGap(gapOf(decos))
+        }
         if (display) dom.classList.toggle('numbered', !!n.attrs.numbered)
         return true
       },
@@ -547,7 +751,7 @@ function makeMathView(display: boolean) {
       stopEvent(e: Event) {
         const t = e.target as globalThis.Node | null
         if (!t) return false
-        return t === mf || mf.contains(t) || (numBtn != null && numBtn.contains(t))
+        return t === mf || mf.contains(t) || (numBtn != null && numBtn.contains(t)) || !!(t as Element).closest?.('.ml-piece')
       },
       ignoreMutation() {
         return true

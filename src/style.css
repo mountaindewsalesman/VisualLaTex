@@ -472,6 +472,14 @@ math-field::part(content) { padding: 0; }
 math-field::part(container) { min-height: 0; padding: 0; }
 .math-inline { display: inline-block; vertical-align: baseline; padding: 0; margin: -0.1em 0; /* like TeX, small sub/superscripts do not spread the lines */ }
 .math-inline math-field { display: inline-block; vertical-align: baseline; min-width: 0.6em; }
+/* an inline formula broken across lines (texbreak.ts): copies of its parts, the math field invisible until it is edited */
+.math-inline.tex-split:not(.editing) { display: inline; margin: 0; }
+.math-inline.tex-split:not(.editing) > math-field { position: absolute; opacity: 0; pointer-events: none; }
+.math-inline:not(.tex-split) > .ml-piece, .math-inline:not(.tex-split) > .math-br, .math-inline.editing > .ml-piece, .math-inline.editing > .math-br { display: none; }
+.ml-piece { display: inline-block; vertical-align: baseline; margin: -0.1em 0; white-space: nowrap; cursor: text; }
+.ml-piece-in { display: inline-block; vertical-align: baseline; border: 0; padding: 0; background: transparent; color: inherit; font-size: 1em; outline: none; }
+.ml-piece-in::part(container) { min-height: 0; padding: 0; }
+.ml-piece-in::part(content) { padding: 0; }
 .math-inline:hover { background: rgba(47, 91, 211, 0.06); }
 .math-inline.editing, .math-display.editing { background: rgba(47, 91, 211, 0.08); box-shadow: 0 0 0 1px rgba(47, 91, 211, 0.35); }
 .math-inline.selected, .math-display.selected { box-shadow: 0 0 0 2px var(--accent); }

@@ -5,6 +5,7 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { texJustify } from './texbreak'
 import { floatSpec, syncFigures } from './figure'
 import { FloatPlacer, floatParams, type Flt } from './floats'
+import { listGapGlue, readListGlue } from './lists'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -88,6 +89,8 @@ interface Break {
   top?: number
   /** a break before a block inside a container (an environment, a list) rather than a top-level one */
   nested?: boolean
+  /** a break inside a paragraph before part `piece` of the inline formula at pos, which is broken across lines */
+  piece?: number
   /** pages of floats between this break's page and the page it breaks to */
   skip?: number
   /** in print, the space above the block on its sheet (the top margin and the top floats) */
@@ -149,15 +152,17 @@ interface Item {
  * The document position where the visual line starting at clientTop begins, found by a
  * binary search over the paragraph's characters and inline atoms (works off-screen too).
  */
-function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number {
-  type U = { node: globalThis.Node; off: number; atom?: HTMLElement }
+function lineStart(view: EditorView, el: HTMLElement, clientTop: number): { pos: number; piece: number } {
+  /** piece: the part of an inline formula broken across lines (texbreak.ts), drawn by atom */
+  type U = { node: globalThis.Node; off: number; atom?: HTMLElement; piece?: number }
   const units: U[] = []
   const walk = (n: globalThis.Node) => {
     for (const c of Array.from(n.childNodes)) {
       if (c.nodeType === 3) for (let k = 0; k < (c.textContent ?? '').length; k++) units.push({ node: c, off: k })
       else if (c instanceof HTMLElement) {
         if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap') || c.classList.contains('tex-br')) continue
-        if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
+        if (c.classList.contains('tex-split') && !c.classList.contains('editing')) c.querySelectorAll<HTMLElement>(':scope > .ml-piece').forEach((p, k) => units.push({ node: c, off: 0, atom: p, piece: k }))
+        else if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
         else walk(c)
       }
     }
@@ -188,12 +193,13 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number
   // would print at the start of the next page's first line and push it down
   while (lo < units.length && !units[lo].atom && /\s/.test(units[lo].node.textContent![units[lo].off])) lo++
   const u = units[lo]
-  if (!u) return -1
+  if (!u) return { pos: -1, piece: 0 }
   try {
-    if (u.atom) return view.posAtDOM(u.atom.parentNode!, Array.prototype.indexOf.call(u.atom.parentNode!.childNodes, u.atom))
-    return view.posAtDOM(u.node, u.off)
+    const atom = u.piece !== undefined ? (u.node as HTMLElement) : u.atom
+    if (atom) return { pos: view.posAtDOM(atom.parentNode!, Array.prototype.indexOf.call(atom.parentNode!.childNodes, atom)), piece: u.piece ?? 0 }
+    return { pos: view.posAtDOM(u.node, u.off), piece: 0 }
   } catch {
-    return -1
+    return { pos: -1, piece: 0 }
   }
 }
 
@@ -362,6 +368,7 @@ function measureGlue(root: HTMLElement, cg: ClassGlue): Glue[] {
   const out: Glue[] = []
   const p = root.querySelector(':scope > p')
   const spaced = !!p && parseFloat(getComputedStyle(p).marginBottom) > 0
+  const lists = readListGlue(getComputedStyle(root))
   const walk = (parent: Element) => {
     let prev: { el: HTMLElement; bottom: number; mb: number } | null = null
     for (const el of Array.from(parent.children)) {
@@ -377,7 +384,9 @@ function measureGlue(root: HTMLElement, cg: ClassGlue): Glue[] {
         // \\parskip before each paragraph; the parskip package's (paragraphs spaced apart) has plus 2pt,
         // and is a list's \\parsep too
         const ps = el.tagName === 'P' || (spaced && el.tagName === 'LI') ? (spaced ? 2 : 1) * parskip : 0
-        const g = { y: r.top - base, s: gap * s, t: gap * t + ps, sumS: 0, sumT: 0 }
+        // the skips of a list: the class's \topsep, \itemsep, \parsep... with their own stretch and shrink
+        const lg = lists ? listGapGlue(el, prev.el, lists) : null
+        const g = lg && lg[0] > 0 ? { y: r.top - base, s: lg[2] * (gap / lg[0]), t: lg[1] * (gap / lg[0]), sumS: 0, sumT: 0 } : { y: r.top - base, s: gap * s, t: gap * t + ps, sumS: 0, sumT: 0 }
         if (g.s > 0 || g.t > 0) out.push(g)
       }
       if (el.classList.contains('env-block')) {
@@ -911,7 +920,7 @@ export function createPagination(opts: {
     function splitLines(v: EditorView, it: Piece, off: number, k: number, own: number, penBefore: number, penAfter: number, lastLine = false): { shift: number; page: number } | null {
       opts.container.classList.add('measuring')
       const lines = lineBoxes(it.el, v.dom)
-      const found = lines.map((ln) => ({ pos: lineStart(v, it.el, ln.clientTop), top: ln.top }))
+      const found = lines.map((ln) => ({ ...lineStart(v, it.el, ln.clientTop), top: ln.top }))
       opts.container.classList.remove('measuring')
       // a text box reaches the face's descent (Latin Modern's hhea: 0.29em) below the baseline
       const depth = 0.29 * (parseFloat(getComputedStyle(it.el).fontSize) || 0)
@@ -933,13 +942,13 @@ export function createPagination(opts: {
         // the next page with text (pages of floats may come first) and its top floats
         const n = placer.nextTextPage(page)
         const gap = textTop(n) - y
-        const b: Break = { pos: found[j].pos, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1), top: printTop(textTop(n), n), skip: n - page - 1 }
+        const b: Break = { pos: found[j].pos, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1), top: printTop(textTop(n), n), skip: n - page - 1, ...(found[j].piece ? { piece: found[j].piece } : {}) }
         pieces.push(b)
         shift += gap
         page = n
         startPage(page, lines[j].top, b)
       }
-      const valid = (j: number) => found[j].pos > it.pos + 1 && found[j].pos < it.pos + it.node.nodeSize - 1
+      const valid = (j: number) => (found[j].pos > it.pos + 1 || (found[j].piece > 0 && found[j].pos > it.pos)) && found[j].pos < it.pos + it.node.nodeSize - 1
       if (lastLine) {
         if (!valid(n - 1)) return null
         breakBefore(n - 1)
@@ -1108,12 +1117,12 @@ export function createPagination(opts: {
     for (const f of floats) if (!marks.some((m) => m.pos === f.pos)) marks.push({ pos: f.pos, here: false, y: contentTop(pages - 1) })
     for (const m of marks) m.y = Math.round(m.y * 10) / 10
 
-    ;(window as any).__fl = { breaks: breaks.map((b) => ({ ...b })), marks, pages: placer.pages.map((p) => p && { top: p.top.map((f) => f.id), bot: p.bot.map((f) => f.id), here: p.here.map((f) => f.id), fp: p.fpage?.map((f) => f.id) }), pitch }
     const same =
       breaks.length === current.length &&
       breaks.every(
         (b, i) =>
           b.pos === current[i].pos &&
+          b.piece === current[i].piece &&
           Math.abs(b.margin - current[i].margin) < 0.6 &&
           Math.abs((b.gap ?? 0) - (current[i].gap ?? 0)) < 0.6 &&
           (b.ptop ?? 0) === (current[i].ptop ?? 0) &&
@@ -1144,6 +1153,14 @@ export function createPagination(opts: {
         if (meta) {
           const decos: Decoration[] = []
           for (const b of meta.breaks) {
+            if (b.gap !== undefined && b.piece) {
+              // the line starts inside an inline formula broken across lines: its node view puts the gap before that part
+              const { gap, fill = 0, top = 0, piece, skip = 0 } = b
+              const node = state.doc.nodeAt(b.pos)
+              if (!node) continue
+              decos.push(Decoration.node(b.pos, b.pos + node.nodeSize, {}, { pageGap: { piece, key: `${gap}-${fill}-${top}-${skip}`, build: () => pageGap(gap, fill, top, skip) } }))
+              continue
+            }
             if (b.gap !== undefined) {
               const { gap, fill = 0, top = 0, skip = 0 } = b
               decos.push(Decoration.widget(b.pos, () => pageGap(gap, fill, top, skip), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}-${top}-${skip}` }))
