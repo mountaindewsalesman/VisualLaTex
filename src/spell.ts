@@ -64,21 +64,31 @@ function skipWord(w: string) {
   return w.length < 2 || BUILTIN.has(w) || /^[A-Z]+s?$/.test(w) || /[a-z][A-Z]/.test(w) || personal.has(w) || personal.has(w.toLowerCase()) || docWords.has(w) || docWords.has(w.toLowerCase())
 }
 
-/** words of a text block, with document positions */
+/** words of the document's text blocks, with document positions. A block's text is read whole, so a
+ *  word whose letters carry different marks (two colours, part bold…) is still checked as one word. */
 function* wordsIn(doc: PMNode): Generator<{ from: number; to: number; word: string }> {
   const out: { from: number; to: number; word: string }[] = []
-  doc.descendants((node, pos) => {
-    if (node.type.spec.code || node.type.name === 'mathDisplay') return false
-    if (!node.isText) return true
-    if (node.marks.some((m) => m.type.name === 'code' || m.type.name === 'link')) return false
-    const text = node.text!
+  doc.descendants((block, bpos) => {
+    if (block.type.spec.code || block.type.name === 'mathDisplay') return false
+    if (!block.isTextblock) return true
+    // the block's text, with code, links and inline nodes (math…) as separators; pos[i] is text[i]'s position
+    let text = ''
+    const at: number[] = []
+    block.forEach((node, off) => {
+      const p = bpos + 1 + off
+      const skip = !node.isText || node.marks.some((m) => m.type.name === 'code' || m.type.name === 'link')
+      const t = skip ? '\u0000' : node.text!
+      for (let i = 0; i < t.length; i++) at.push(skip ? p : p + i)
+      text += t
+    })
     for (const m of text.matchAll(WORD)) {
-      const before = text[m.index! - 1]
-      const after = text[m.index! + m[0].length]
+      const i = m.index!
+      const before = text[i - 1]
+      const after = text[i + m[0].length]
       // skip LaTeX commands, file names, e-mail addresses and words glued to digits
-      if (before === '\\' || before === '@' || before === '.' || before === '/' || after === '/' || after === '@' || (after === '.' && /\w/.test(text[m.index! + m[0].length + 1] ?? '')) || /\d/.test(before ?? '') || /\d/.test(after ?? '')) continue
+      if (before === '\\' || before === '@' || before === '.' || before === '/' || after === '/' || after === '@' || (after === '.' && /\w/.test(text[i + m[0].length + 1] ?? '')) || /\d/.test(before ?? '') || /\d/.test(after ?? '')) continue
       const word = m[0].replace(/’/g, "'")
-      if (!skipWord(word)) out.push({ from: pos + m.index!, to: pos + m.index! + m[0].length, word })
+      if (!skipWord(word)) out.push({ from: at[i], to: at[i + m[0].length - 1] + 1, word })
     }
     return false
   })

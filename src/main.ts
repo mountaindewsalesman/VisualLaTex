@@ -1,7 +1,8 @@
 import { zipSync, strFromU8 } from 'fflate'
 import './style.css'
 import { Editor, Node, Extension, type JSONContent } from '@tiptap/core'
-import { EditorState, Selection } from '@tiptap/pm/state'
+import { VerticalMotion } from './vertical'
+import { EditorState, Selection, TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { TextStyle, Color, FontSize } from '@tiptap/extension-text-style'
 import TextAlign from '@tiptap/extension-text-align'
@@ -68,6 +69,10 @@ const AppKeys = Extension.create({
       'Mod-Shift-r': () => this.editor.commands.setTextAlign('right'),
       'Mod-Shift-j': () => this.editor.commands.unsetTextAlign(),
       'Mod-k': () => (setLink(), true),
+      // Tab never leaves the editor: lists take it first (sink/lift); anywhere else it does nothing,
+      // rather than letting the browser move focus to some math field elsewhere in the document
+      Tab: () => true,
+      'Shift-Tab': () => true,
     }
   },
 })
@@ -273,6 +278,7 @@ const editor = new Editor({
     MathDisplay,
     MathKeys,
     MathClipboard,
+    VerticalMotion,
     PageBreak,
     Figure,
     Include,
@@ -734,11 +740,40 @@ blockSel.addEventListener('change', () => {
 })
 
 const colorInput = $<HTMLInputElement>('#text-color')
+/** the formula being edited, kept while the colour picker has the focus */
+let mathFocus: (HTMLElement & { position: number; selectionIsCollapsed: boolean; getElementInfo(o: number): { style?: { color?: string } } | undefined; applyStyle(s: { color?: string }, o?: { operation?: 'set' | 'toggle' }): void; getValue(): string; executeCommand(c: string): boolean }) | null = null
+document.addEventListener('focusin', (e) => {
+  const t = e.target as HTMLElement
+  if (t.tagName === 'MATH-FIELD' && t.closest('.ProseMirror')) mathFocus = t as typeof mathFocus
+  else if (t.closest('.ProseMirror')) mathFocus = null
+  updateToolbar()
+})
+// the caret moving inside a formula
+document.addEventListener('selection-change', (e) => { if (e.target === mathFocus) updateToolbar() }, true)
+/** colour at the caret of the formula being edited: its own \color, else the colour of the text it sits in */
+function mathColor(mf: NonNullable<typeof mathFocus>): string | null {
+  try {
+    const at = (o: number) => mf.getElementInfo(o)?.style?.color
+    const c = at(mf.position) || at(mf.position + 1)
+    if (c && c !== 'none') return c
+  } catch { /* no element there */ }
+  return null
+}
 colorInput.addEventListener('input', () => {
   const v = colorInput.value
+  const mf = mathFocus?.isConnected ? mathFocus : null
+  if (mf) {
+    // colour the selected part of the formula (or what is typed next), as MathLive's \textcolor
+    if (mf.selectionIsCollapsed && mf.getValue()) mf.executeCommand('selectAll')
+    mf.applyStyle({ color: v === '#000000' ? 'none' : v }, { operation: 'set' })
+    mf.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true }))
+    updateToolbar()
+    return
+  }
   if (v === '#000000') editor.chain().focus().unsetColor().run()
   else editor.chain().focus().setColor(v).run()
 })
+colorInput.addEventListener('change', () => { if (mathFocus?.isConnected) mathFocus.focus() })
 
 const commands: Record<string, () => void> = {
   undo: () => editor.chain().focus().undo().run(),
@@ -772,6 +807,22 @@ const commands: Record<string, () => void> = {
   'col-del': () => editor.chain().focus().deleteColumn().run(),
   'table-del': () => editor.chain().focus().deleteTable().run(),
 }
+
+// A click on the grey around the pages, a page margin or the gap between pages would leave the
+// focus on the page body, where Space, Tab and the arrow keys scroll the view instead of editing.
+// Put the caret at the nearest text position instead, as a word processor does.
+$('#scroller').addEventListener('mousedown', (e) => {
+  const t = e.target as HTMLElement
+  if (e.button !== 0 || t.closest('.ProseMirror, input, textarea, button, select, a, [contenteditable="true"]')) return
+  const view = editor.view
+  const r = view.dom.getBoundingClientRect()
+  const x = Math.min(Math.max(e.clientX, r.left + 1), r.right - 1)
+  const y = Math.min(Math.max(e.clientY, r.top + 1), r.bottom - 1)
+  const hit = view.posAtCoords({ left: x, top: y })
+  e.preventDefault()
+  if (hit) view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(hit.pos))))
+  view.focus()
+})
 
 $('#toolbar').addEventListener('mousedown', (e) => {
   if ((e.target as HTMLElement).closest('button')) e.preventDefault()
@@ -815,7 +866,7 @@ function updateToolbar() {
             : 'paragraph'
   const ts = editor.getAttributes('textStyle')
   fontSel.value = sizeCmdFromCss(ts.fontSize) ?? 'normalsize'
-  $('#color-swatch').style.background = ts.color || '#000'
+  $('#color-swatch').style.background = (mathFocus?.isConnected && mathColor(mathFocus)) || ts.color || '#000'
   $('#table-tools').classList.toggle('visible', editor.isActive('table'))
   ;($('[data-cmd="undo"]') as HTMLButtonElement).disabled = !editor.can().undo()
   ;($('[data-cmd="redo"]') as HTMLButtonElement).disabled = !editor.can().redo()
