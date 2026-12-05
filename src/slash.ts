@@ -1,6 +1,8 @@
 import { Extension, type Editor, type Range } from '@tiptap/core'
 import Suggestion from '@tiptap/suggestion'
 import { PluginKey } from '@tiptap/pm/state'
+import { openPopover, caretRect, refocus, type Suggestion as PopItem } from './popover'
+import { citeSuggestions, labelSuggestions, type LabelInfo } from './refs'
 
 export interface SlashItem {
   title: string
@@ -12,6 +14,30 @@ export interface SlashItem {
 
 function insertEnv(e: Editor, r: Range, env: string) {
   e.chain().focus().deleteRange(r).insertContent({ type: 'envBlock', attrs: { env, args: '' }, content: [{ type: 'paragraph' }] }).run()
+}
+
+/** removes the typed slash command, then asks for a value in a popover at the caret */
+function askAtCaret(
+  e: Editor,
+  r: Range,
+  o: { title: string; placeholder: string; value?: string; suggestions?: () => PopItem[]; list?: boolean },
+  done: (v: string, picked: PopItem | undefined, at: number) => void,
+) {
+  e.chain().deleteRange(r).run()
+  const at = r.from
+  openPopover({
+    ...o,
+    anchor: caretRect(e.view, at),
+    onSubmit: (v, picked) => {
+      refocus(e.view)
+      if (v) done(v, picked, at)
+    },
+    onCancel: () => refocus(e.view),
+  })
+}
+
+function insertRaw(e: Editor, at: number, latex: string) {
+  e.chain().focus().insertContentAt(at, { type: 'rawInline', attrs: { latex } }).run()
 }
 
 export function slashItems(pickImage: () => void, includeFile: () => void): SlashItem[] {
@@ -35,10 +61,12 @@ export function slashItems(pickImage: () => void, includeFile: () => void): Slas
     { title: 'Theorem', hint: 'theorem environment (amsthm)', keywords: 'theorem lemma proposition corollary env', icon: 'Th', run: (e, r) => insertEnv(e, r, 'theorem') },
     { title: 'Definition', hint: 'definition environment', keywords: 'definition defn env', icon: 'Df', run: (e, r) => insertEnv(e, r, 'definition') },
     { title: 'Proof', hint: 'proof environment, ends with ∎', keywords: 'proof qed env', icon: '∎', run: (e, r) => insertEnv(e, r, 'proof') },
-    { title: 'Environment…', hint: '\\begin{…} with editable content', keywords: 'environment begin env custom remark example lemma', icon: '{ }', run: (e, r) => { const env = window.prompt('Environment name (e.g. lemma, remark, example)', 'lemma'); if (env) insertEnv(e, r, env.trim()) } },
+    { title: 'Environment…', hint: '\\begin{…} with editable content', keywords: 'environment begin env custom remark example lemma', icon: '{ }', run: (e, r) => askAtCaret(e, r, { title: 'Environment name', placeholder: 'lemma, remark, example…', value: 'lemma' }, (v, _p, at) => insertEnv(e, { from: at, to: at }, v.trim())) },
     { title: 'Raw LaTeX', hint: 'any LaTeX, kept as written (TikZ…)', keywords: 'raw latex code tikz custom command package', icon: 'TeX', run: (e, r) => e.chain().focus().deleteRange(r).insertContent({ type: 'rawBlock', attrs: { latex: '' } }).run() },
-    { title: 'Reference / citation', hint: '\\ref{…}, \\cite{…}, \\label{…}', keywords: 'ref reference cite citation label eqref', icon: '→', run: (e, r) => { const v = window.prompt('LaTeX command', '\\ref{}'); if (v) e.chain().focus().deleteRange(r).insertContent({ type: 'rawInline', attrs: { latex: v.trim() } }).run() } },
-    { title: 'Vertical space', hint: '\\vspace{…}  ·  drag to resize', keywords: 'vspace vertical space gap skip bigskip medskip vfill spacing', icon: '↕', run: (e, r) => { const v = window.prompt('Space, e.g. 1cm, 2em, 12pt, \\baselineskip, \\bigskip, \\vfill', '1em'); if (v === null) return; const t = v.trim() || '1em'; const named = /^\\?(bigskip|medskip|smallskip|vfill)$/.exec(t); e.chain().focus().deleteRange(r).insertContent({ type: 'vspace', attrs: named ? { cmd: named[1], amount: '1em' } : { cmd: 'vspace', amount: /^\d*\.?\d+$/.test(t) ? `${t}em` : t } }).run() } },
+    { title: 'Citation', hint: '\\cite{…}  ·  keys from .bib files', keywords: 'cite citation bibliography bib bibitem', icon: '[1]', run: (e, r) => askAtCaret(e, r, { title: 'Citation keys (comma-separated)', placeholder: 'key1, key2', suggestions: citeSuggestions, list: true }, (v, _p, at) => insertRaw(e, at, `\\cite{${v}}`)) },
+    { title: 'Reference', hint: '\\ref{…}, \\eqref{…}  ·  to a label', keywords: 'ref reference eqref cross-reference label link', icon: '→', run: (e, r) => askAtCaret(e, r, { title: 'Reference to label', placeholder: 'label name', suggestions: labelSuggestions }, (v, p, at) => insertRaw(e, at, `\\${(p as PopItem<LabelInfo> | undefined)?.data?.kind === 'equation' ? 'eqref' : 'ref'}{${v}}`)) },
+    { title: 'Label', hint: '\\label{…}  ·  target for references', keywords: 'label anchor target', icon: '#', run: (e, r) => askAtCaret(e, r, { title: 'Label name', placeholder: 'sec:intro' }, (v, _p, at) => insertRaw(e, at, `\\label{${v}}`)) },
+    { title: 'Vertical space', hint: '\\vspace{…}  ·  drag to resize', keywords: 'vspace vertical space gap skip bigskip medskip vfill spacing', icon: '↕', run: (e, r) => askAtCaret(e, r, { title: 'Space', placeholder: '1cm, 2em, 12pt, \\bigskip, \\vfill', value: '1em' }, (v, _p, at) => { const t = v.trim() || '1em'; const named = /^\\?(bigskip|medskip|smallskip|vfill)$/.exec(t); e.chain().focus().insertContentAt(at, { type: 'vspace', attrs: named ? { cmd: named[1], amount: '1em' } : { cmd: 'vspace', amount: /^\d*\.?\d+$/.test(t) ? `${t}em` : t } }).run() }) },
     { title: 'Page break', hint: '\\newpage  ·  Ctrl+Enter', keywords: 'page break newpage', icon: '⤓', run: (e, r) => e.chain().focus().deleteRange(r).insertPageBreak().run() },
   ]
 }
@@ -61,7 +89,8 @@ export function SlashCommands(pickImage: () => void, includeFile: () => void) {
           items: ({ query }) => {
             const q = query.toLowerCase().trim()
             if (!q) return all
-            return all.filter((i) => i.title.toLowerCase().includes(q) || i.keywords.includes(q))
+            const rank = (i: SlashItem) => (i.title.toLowerCase().startsWith(q) ? 0 : i.title.toLowerCase().includes(q) ? 1 : 2)
+            return all.filter((i) => i.title.toLowerCase().includes(q) || i.keywords.includes(q)).sort((a, b) => rank(a) - rank(b))
           },
           command: ({ editor, range, props }) => props.run(editor, range),
           render: () => {
