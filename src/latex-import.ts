@@ -796,7 +796,11 @@ class Parser {
     const base = env.replace(/\*$/, '')
     if (MATH_ENVS.has(env)) {
       const label = /\\label\{([^}]*)\}/.exec(body)?.[1]
-      let tex = body.replace(/\\label\{[^}]*\}/g, '').replace(/\\nonumber|\\notag/g, '').trim()
+      // in the amsmath alignments each row is numbered unless it says \\notag or \\nonumber: those stay (display.ts reads them)
+      const rowNumbers = ['align', 'gather', 'flalign', 'alignat', 'eqnarray'].includes(base)
+      let tex = body.replace(/\\label\{[^}]*\}/g, '')
+      if (!rowNumbers) tex = tex.replace(/\\nonumber|\\notag/g, '')
+      tex = tex.trim()
       if (base === 'align' || base === 'eqnarray' || base === 'flalign' || base === 'alignat') tex = `\\begin{aligned}${tex}\\end{aligned}`
       else if (base === 'gather') tex = `\\begin{gathered}${tex}\\end{gathered}`
       else if (base === 'multline') tex = `\\begin{gathered}${tex}\\end{gathered}`

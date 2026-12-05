@@ -291,10 +291,6 @@ export function bodyCss(preamble: string): string {
     `${S} :is(${amsClass ? '' : 'h1, h2, h3, '}.doc-title) + p, ${S} p[data-cont], ${S} li p, ${S} p[style*="center"], ${S} p[style*="right"], ${S} .env-body > p:first-child, ${S} p:has(> .raw-thm:first-child), ${S} p:has(> img.ProseMirror-separator:first-child + .raw-thm) { text-indent: 0; }`,
     `${S} .math-display { margin: ${ams ? '0.45em' : '0.6em'} 0; padding-top: 0; padding-bottom: 0; }`,
     `${S} .math-display.short-above { margin-top: ${ams ? '-0.25em' : '-0.24em'}; }`,
-    // the number's baseline on the formula's (display.ts measures it): a line box of height 0 puts the baseline
-    // (ascent - descent) / 2 below its top, 0.4185em under Latin Modern's hhea metrics (1.127em and 0.29em)
-    `${S} .math-display.numbered::after { top: calc(var(--eq-base, 0.6em) - 0.4185em); transform: none; line-height: 0; }`,
-    ...(leqno ? [`${S} .math-display.numbered::after { left: 0; right: auto; }`] : []),
     `${S} ul, ${S} ol { padding-left: ${ams ? '3.1em' : '2.5em'}; margin: ${ams ? '0.4em 0' : '0.6em 0'}; }`,
     `${S} li > p { margin: 0; }`,
     `${S} li + li { margin-top: ${ams ? '0' : '0.55em'}; }`,

@@ -175,8 +175,85 @@ interface Plan {
   short: boolean
   mt: number
   mb: number
-  /** the formula's baseline below the display's top edge */
-  baseInBox: number
+}
+
+/** splits an alignment's body into its rows: at the \\ outside braces and inner environments */
+export function alignRows(latex: string): string[] {
+  const body = latex.trim().replace(/^\\begin\{(aligned|gathered|split)\}([\s\S]*)\\end\{\1\}$/, '$2')
+  const rows: string[] = []
+  let depth = 0
+  let cur = ''
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]
+    if (c === '\\') {
+      if (body.startsWith('\\begin{', i)) depth++
+      else if (body.startsWith('\\end{', i)) depth--
+      else if (body[i + 1] === '\\' && depth === 0) {
+        rows.push(cur)
+        cur = ''
+        i++
+        // \\[dimen] and \\* belong to the break
+        const m = /^\*?\s*(\[[^\]]*\])?/.exec(body.slice(i + 1))
+        if (m) i += m[0].length
+        continue
+      }
+      cur += c + (body[i + 1] ?? '')
+      i++
+      continue
+    }
+    if (c === '{') depth++
+    else if (c === '}') depth--
+    cur += c
+  }
+  if (cur.trim() || !rows.length) rows.push(cur)
+  return rows
+}
+
+/**
+ * The equation number of each row of a display: '' for the next number, the text of a \tag, null for none.
+ * equation: one number; align, gather...: one per row but those with \notag or \nonumber (amsmath's
+ * \math@cr@@@align steps the counter for each row when \if@eqnsw); multline: one, on the last row
+ * (the first with the numbers on the left).
+ */
+export function rowTags(latex: string, env: string, numbered: boolean, leqno: boolean): (string | null)[] {
+  const tagOf = (s: string): string | null => {
+    const m = /\\tag(\*?)\s*\{([^}]*)\}/.exec(s)
+    return m ? (m[1] ? m[2] : `(${m[2]})`) : null
+  }
+  if (!ALIGN_ENVS.test(env)) return [tagOf(latex) ?? (numbered ? '' : null)]
+  const rows = alignRows(latex)
+  if (/^multline/.test(env)) {
+    const t = tagOf(latex) ?? (numbered && !/\\(notag|nonumber)\b/.test(latex) ? '' : null)
+    return rows.map((_, i) => (i === (leqno ? 0 : rows.length - 1) ? t : null))
+  }
+  return rows.map((r) => tagOf(r) ?? (numbered && !/\\(notag|nonumber)\b/.test(r) ? '' : null))
+}
+
+/** draws the equation numbers of a display, each on its row's baseline (§1204: the number is hpacked with the formula) */
+function placeTags(el: HTMLElement, f: FormulaBox, leqno: boolean): HTMLElement[] {
+  const mf = el.querySelector('math-field') as (HTMLElement & { value?: string }) | null
+  const env = el.dataset.env ?? ''
+  const tags = rowTags(mf?.value ?? '', env, el.classList.contains('numbered'), leqno)
+  const rows = ALIGN_ENVS.test(env) && f.rows.length ? f.rows : [f.base]
+  const old = Array.from(el.querySelectorAll<HTMLElement>(':scope > .eq-tag'))
+  const out: HTMLElement[] = []
+  tags.forEach((t, i) => {
+    if (t === null || i >= rows.length) return
+    const span = old.shift() ?? el.appendChild(document.createElement('span'))
+    span.className = t === '' ? 'eq-tag auto' : 'eq-tag'
+    span.textContent = t
+    span.contentEditable = 'false'
+    span.classList.toggle('left', leqno)
+    // an empty inline-block sits on the baseline: it says where the number's baseline is
+    const probe = span.appendChild(document.createElement('i'))
+    probe.className = 'eq-probe'
+    span.style.top = '0px'
+    span.style.top = `${(rows[i] - probe.getBoundingClientRect().bottom).toFixed(2)}px`
+    probe.remove()
+    out.push(span)
+  })
+  for (const s of old) s.remove()
+  return out
 }
 
 /**
@@ -186,13 +263,19 @@ interface Plan {
  */
 export function layoutDisplays(root: HTMLElement): boolean {
   const cs = getComputedStyle(root)
-  const v = cs.getPropertyValue('--tex-display').trim().split(/\s+/).map(Number)
-  if (v.length < 6 || v.some((x) => !Number.isFinite(x))) return false
-  const [above, aboveShort, below, belowShort, jot, B] = v.map((x) => x * PT)
-  const lineskip = PT // \lineskip 1pt, \lineskiplimit 0pt
   // §1203: with the number on the left (\leqno) the long skips are always taken
   const leqno = cs.getPropertyValue('--tex-leqno').trim() === '1'
   const displays = Array.from(root.querySelectorAll<HTMLElement>('.math-display'))
+  const v = cs.getPropertyValue('--tex-display').trim().split(/\s+/).map(Number)
+  const tex = v.length >= 6 && v.every((x) => Number.isFinite(x))
+  const tagged = new Map<HTMLElement, HTMLElement[]>()
+  for (const el of displays) {
+    const f = formulaBox(el.querySelector('math-field'))
+    if (f) tagged.set(el, placeTags(el, f, leqno))
+  }
+  if (!tex) return false
+  const [above, aboveShort, below, belowShort, jot, B] = v.map((x) => x * PT)
+  const lineskip = PT // \lineskip 1pt, \lineskiplimit 0pt
   if (!displays.length) return true
   const plans = new Map<HTMLElement, Plan>()
   // measure everything first: changing one margin moves what follows, not the distances
@@ -213,14 +296,14 @@ export function layoutDisplays(root: HTMLElement): boolean {
     } else {
       h = f.h
       d = f.d
-      if (el.classList.contains('numbered')) {
+      if (tagged.get(el)?.length) {
         // "(1)" is hpacked with the formula: parentheses are .75em high and .25em deep
         h = Math.max(h, 0.75 * f.fs)
         d = Math.max(d, 0.25 * f.fs)
       }
     }
     const ecs = getComputedStyle(el)
-    plans.set(el, { el, f, top: rows[0], bottom: rows[rows.length - 1], h, d, align, multline, short: false, mt: parseFloat(ecs.marginTop) || 0, mb: parseFloat(ecs.marginBottom) || 0, baseInBox: f.base - el.getBoundingClientRect().top })
+    plans.set(el, { el, f, top: rows[0], bottom: rows[rows.length - 1], h, d, align, multline, short: false, mt: parseFloat(ecs.marginTop) || 0, mb: parseFloat(ecs.marginBottom) || 0 })
   }
   const mb = (e: Element | null) => (e instanceof HTMLElement ? parseFloat(getComputedStyle(e).marginBottom) || 0 : 0)
   const mt = (e: Element | null) => (e instanceof HTMLElement ? parseFloat(getComputedStyle(e).marginTop) || 0 : 0)
@@ -285,8 +368,6 @@ export function layoutDisplays(root: HTMLElement): boolean {
     el.style.marginTop = `${t.toFixed(2)}px`
     el.style.marginBottom = `${b.toFixed(2)}px`
     el.classList.toggle('short-above', short)
-    // the equation number sits on the formula's baseline (§1204: it is hpacked with the formula)
-    el.style.setProperty('--eq-base', `${plans.get(el)!.baseInBox.toFixed(2)}px`)
   }
   return true
 }

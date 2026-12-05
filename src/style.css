@@ -483,8 +483,12 @@ math-field::part(container) { min-height: 0; padding: 0; }
 /* wide equations stick out into the margin as in LaTeX rather than being cut off */
 .math-display math-field::part(container), .math-display math-field::part(content) { overflow: visible; }
 .math-display:hover { background: rgba(47, 91, 211, 0.04); }
-.math-display.numbered { counter-increment: eq; }
-.math-display.numbered::after { content: '(' counter(eq) ')'; position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
+/* equation numbers: one per numbered row, on its baseline (display.ts places them) */
+.math-display .eq-tag { position: absolute; right: 0; line-height: 0; white-space: nowrap; pointer-events: none; user-select: none; }
+.math-display .eq-tag.left { left: 0; right: auto; }
+.math-display .eq-tag .eq-probe { display: inline-block; width: 0; height: 0; }
+.math-display .eq-tag.auto { counter-increment: eq; }
+.math-display .eq-tag.auto::before { content: '(' counter(eq) ')'; }
 .eq-num-toggle {
   position: absolute; left: 0; top: 50%; transform: translateY(-50%);
   width: 22px; height: 22px; border: 1px solid var(--line); background: #fff;

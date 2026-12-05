@@ -22,6 +22,10 @@ const MACROS: Record<string, string> = Object.fromEntries(
 const m1 = (def: string) => ({ def, args: 1 })
 const m2 = (def: string) => ({ def, args: 2 })
 export const PACKAGE_MACROS: Record<string, string | { def: string; args: number }> = {
+  // the rows of amsmath's alignments: their equation numbers are drawn beside the formula (display.ts)
+  notag: '',
+  nonumber: '',
+  tag: m1(''),
   // amsmath dots (\dots picks its form from context; low dots are the common case)
   dots: '\\ldots',
   dotsc: '\\ldots',
