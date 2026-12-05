@@ -349,7 +349,9 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
   font-size: 1em; line-height: 1.2;
 }
 .ProseMirror pre code { font-size: 1em; }
-.ProseMirror a { color: inherit; text-decoration: none; box-shadow: 0 0 0 1px #ff6b6b; }
+/* hyperref draws its link border only in PDF viewers, never in print: links are plain text, marked on hover */
+.ProseMirror a { color: inherit; text-decoration: none; }
+.ProseMirror a:hover { text-decoration: underline dotted var(--accent, #2f5bd3); text-underline-offset: 3px; }
 .ProseMirror hr { border: 0; height: 1px; box-shadow: inset 0 0.4pt 0 #000; margin: 0.6em 0 1em; }
 .ProseMirror hr.ProseMirror-selectednode { border-top-color: var(--accent); outline: 3px solid var(--accent-soft); }
 .ProseMirror u { text-decoration-thickness: 0.06em; text-underline-offset: 0.18em; }
