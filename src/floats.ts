@@ -159,24 +159,15 @@ export class FloatPlacer {
   }
 
   /**
-   * The stretch and shrink the floats of page k add to it: \@makecol sets the text and its top and bottom
-   * floats in a box \@colht high, so their \floatsep and \textfloatsep give and take with the text's glue;
-   * a float set here brings \intextsep twice.
+   * The stretch and shrink the floats of page k add to its text, which TeX's page builder weighs: only a
+   * float set here is in the text (\intextsep twice). The top and bottom floats join the text only in
+   * \@makecol, after the page is chosen (\vsize is \@colroom, what they leave).
    */
   glue(k: number): { s: number; t: number } {
     const pg = this.pages[k]
     if (!pg) return { s: 0, t: 0 }
     const P = this.P
-    let s = 0
-    let t = 0
-    for (const l of [pg.top, pg.bot]) {
-      if (!l.length) continue
-      t += P.textfloatsepGlue[0] + (l.length - 1) * P.floatsepGlue[0]
-      s += P.textfloatsepGlue[1] + (l.length - 1) * P.floatsepGlue[1]
-    }
-    t += 2 * pg.here.length * P.intextsepGlue[0]
-    s += 2 * pg.here.length * P.intextsepGlue[1]
-    return { s, t }
+    return { s: 2 * pg.here.length * P.intextsepGlue[1], t: 2 * pg.here.length * P.intextsepGlue[0] }
   }
 
   /** \@bitor: whether a float of f's type is in one of the lists */
