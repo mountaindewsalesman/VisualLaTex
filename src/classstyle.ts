@@ -1,5 +1,6 @@
 import { theoremCounterCss } from './envs'
 import { parseLength } from './vspace'
+import { PX, STD_SIZE, planHeading, planHeadingAfterHeading, planRunIn } from './sectioning'
 
 /*
  * How the document class and heading packages style titles and headings, so
@@ -355,6 +356,8 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
   const lh = (pt: number) => Math.round(((STD_SKIP[pt] ?? pt * 1.2) / pt) * 1000) / 1000
   const px = (e: number) => `${Math.round(e * fontPx * 100) / 100}px`
   const T = STD_TUNE
+  const Z = STD_SIZE[size >= 12 ? 12 : size === 11 ? 11 : 10]
+  const P = { section: planHeading('section', Z), subsection: planHeading('subsection', Z), subsubsection: planHeading('subsubsection', Z) }
   // how much lower a heading's baseline sits in its line box than a body line's (calibrated)
   const bodyLh = ({ 10: 12, 10.95: 13.6, 12: 14.5 } as Record<number, number>)[body]
   const topAdj = (pt: number, lineH: number) => `${Math.round(((lineH * pt - bodyLh) / 2 + 0.388 * (pt - body)) * (96 / 72.27) * 100) / 100}px`
@@ -382,19 +385,43 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
     `${S} .env-block:is([data-env="quote"], [data-env="quotation"], [data-env="abstract"]) > .env-head .env-name { display: none; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-name { display: inline; }`,
     `${S} .env-block[data-env="quote"] > .env-body > p { text-indent: 0; }`,
-    // \section \Large, \subsection \large, \subsubsection \normalsize, all bold
-    `${S} h1:not([data-cmd="chapter"]):not([data-cmd="part"]) { font-size: ${em(z.Large)}; ${lmFont(z.Large)}; line-height: ${lh(z.Large)}; margin: ${px(T.secBefore)} 0 ${px(T.secAfter)}; }`,
-    `${S} h2 { font-size: ${em(z.large)}; ${lmFont(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.subBefore)} 0 ${px(T.subAfter)}; }`,
-    `${S} h3 { font-size: 1em; margin: ${px(T.subBefore)} 0 ${px(T.subAfter)}; }`,
+    // \section \Large, \subsection \large, \subsubsection \normalsize, all bold: sizes, \baselineskip and the skips
+    // above and below are \@startsection's (sectioning.ts), the margins make the baseline distances TeX has
+    `${S} h1:not([data-cmd]) { font-size: ${em(P.section.size)}; ${lmFont(P.section.size)}; line-height: ${P.section.lineHeight * PX}px; margin: ${P.section.marginTop * PX}px 0 ${P.section.marginBottom * PX}px; }`,
+    `${S} h2:not([data-cmd]) { font-size: ${em(P.subsection.size)}; ${lmFont(P.subsection.size)}; line-height: ${P.subsection.lineHeight * PX}px; margin: ${P.subsection.marginTop * PX}px 0 ${P.subsection.marginBottom * PX}px; }`,
+    `${S} h3:not([data-cmd]) { font-size: ${em(P.subsubsection.size)}; ${lmFont(P.subsubsection.size)}; line-height: ${P.subsubsection.lineHeight * PX}px; margin: ${P.subsubsection.marginTop * PX}px 0 ${P.subsubsection.marginBottom * PX}px; }`,
     `#pages.numbered-sections .ProseMirror :is(h1, h2, h3)::before { margin-right: 1em; }`,
-    // space above a heading is dropped at the top of a page, and its baseline goes where a first
-    // line's would (\\topskip): a taller heading line box would otherwise sit lower
+    // the glue TeX puts above and below, for the page breaker (pages.ts reads these)
+    ...(['section', 'subsection', 'subsubsection'] as const).map((k, i) => {
+      const g = P[k]
+      const f = (v: number) => `${Math.round(v * PX * 1000) / 1000}px`
+      return `${S} h${i + 1}:not([data-cmd]) { --g-above-s: ${f(g.glueAbove[2])}; --g-above-t: ${f(g.glueAbove[1])}; --g-below-t: ${f(g.glueBelow[1])}; }`
+    }),
+    // a heading directly after a heading has no beforeskip (\@nobreak): the first one's afterskip + the second's \baselineskip
+    ...(['section', 'subsection', 'subsubsection'] as const).flatMap((a, i) =>
+      (['section', 'subsection', 'subsubsection'] as const).map((b, j) => `${S} h${i + 1}:not([data-cmd]) + h${j + 1}:not([data-cmd]) { margin-top: ${planHeadingAfterHeading(a, b, Z) * PX}px; }`),
+    ),
+    // \paragraph, \subparagraph: the head floats at the start of the paragraph after it (\@xsect's \everypar sets
+    // the head, then \hskip 1em, in the paragraph's first line); only the beforeskip separates it from the line above
+    ...(['paragraph', 'subparagraph'] as const).flatMap((k) => {
+      const r = planRunIn(k, Z)
+      const f = (v: number) => `${Math.round(v * PX * 1000) / 1000}px`
+      return [
+        `${S} h3[data-cmd="${k}"] { float: left; font-size: 1em; line-height: inherit; margin: ${f(r.glueAbove[0])} ${f(r.gap)} 0 ${f(r.indent)}; --g-above-s: ${f(r.glueAbove[2])}; --g-above-t: ${f(r.glueAbove[1])}; }`,
+        `${S} h3[data-cmd="${k}"] + p { margin-top: ${f(r.glueAbove[0])}; text-indent: 0 !important; }`,
+      ]
+    }),
+    // space above a heading is dropped at the top of a page, and its baseline goes to \topskip (or its height)
     `${S} > :first-child:not(.doc-title) { margin-top: 0 !important; }`,
-    `${S} > h1:not([data-cmd="chapter"]):first-child { margin-top: -${topAdj(z.Large, lh(z.Large))} !important; }`,
-    `${S} > h2:first-child { margin-top: -${topAdj(z.large, lh(z.large))} !important; }`,
-    `#pages:not(.measuring) .ProseMirror > h1.pb:not([data-cmd="chapter"]) { margin-top: calc(var(--pb) - ${topAdj(z.Large, lh(z.Large))}) !important; }`,
-    `#pages:not(.measuring) .ProseMirror > h2.pb { margin-top: calc(var(--pb) - ${topAdj(z.large, lh(z.large))}) !important; }`,
-    `@media print { #pages:not(.measuring) .ProseMirror > h1.pb:not([data-cmd="chapter"]) { margin-top: calc(var(--margin) - ${topAdj(z.Large, lh(z.Large))}) !important; } #pages:not(.measuring) .ProseMirror > h2.pb { margin-top: calc(var(--margin) - ${topAdj(z.large, lh(z.large))}) !important; } }`,
+    ...(['section', 'subsection'] as const).flatMap((k, i) => {
+      const t = `${P[k].topAdj * PX}px`
+      const sel = `h${i + 1}:not([data-cmd])`
+      return [
+        `${S} > ${sel}:first-child { margin-top: -${t} !important; }`,
+        `#pages:not(.measuring) .ProseMirror > ${sel}.pb { margin-top: calc(var(--pb) - ${t}) !important; }`,
+        `@media print { #pages:not(.measuring) .ProseMirror > ${sel}.pb { margin-top: calc(var(--margin) - ${t}) !important; } }`,
+      ]
+    }),
   ]
 }
 

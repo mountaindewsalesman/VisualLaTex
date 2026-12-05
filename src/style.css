@@ -323,11 +323,11 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .numbered-sections .ProseMirror h2::before { content: counter(sec) '.' counter(subsec); margin-right: 1em; }
 .numbered-sections .ProseMirror h3::before { content: counter(sec) '.' counter(subsec) '.' counter(subsubsec); margin-right: 1em; }
 /* \section*{…} and friends are unnumbered */
-.numbered-sections .ProseMirror :is(h1, h2, h3)[data-star] { counter-increment: none; counter-set: none; }
+.numbered-sections .ProseMirror :is(h1, h2, h3):is([data-star], [data-cmd="paragraph"], [data-cmd="subparagraph"]) { counter-increment: none; counter-set: none; }
 .tc-upper { text-transform: uppercase; }
 .tc-lower { text-transform: lowercase; }
 .tc-sc, .ProseMirror [style*="small-caps"] { font-family: 'LM Caps', 'CMU', serif; font-variant: normal !important; }
-.numbered-sections .ProseMirror :is(h1, h2, h3)[data-star]::before { content: none !important; }
+.numbered-sections .ProseMirror :is(h1, h2, h3):is([data-star], [data-cmd="paragraph"], [data-cmd="subparagraph"])::before { content: none !important; }
 .ProseMirror p[data-role="author"] { font-size: 1.2em; }
 .ProseMirror .doc-title { font-size: 1.728em; font-weight: 700; text-align: center; margin: 0.3em 0 0.6em; line-height: 1.2; }
 .ProseMirror ul, .ProseMirror ol { padding-left: 2.3em; margin: 0.3em 0 0.6em; }

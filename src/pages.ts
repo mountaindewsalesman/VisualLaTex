@@ -344,7 +344,20 @@ function measureGlue(root: HTMLElement, cg: ClassGlue): Glue[] {
       if (prev) {
         const gap = Math.max(0, r.top - prev.bottom)
         // collapsed margins: the larger one is the space, as \addvspace keeps the larger skip
-        const [s, t] = mt >= prev.mb ? glueShares(cg, el, true) : glueShares(cg, prev.el, false)
+        // a run-in head floats beside the paragraph after it, whose margin is the head's beforeskip
+        const runIn = el.tagName === 'P' && el.previousElementSibling instanceof HTMLElement && el.previousElementSibling.matches('h3[data-cmd]') ? el.previousElementSibling : null
+        // \@startsection skips its beforeskip right after a heading (\@nobreak): only the afterskip is left
+        const afterHead = /^H[1-3]$/.test(el.tagName) && /^H[1-3]$/.test(prev.el.tagName) && !el.matches('[data-cmd]')
+        const owner = runIn ?? (afterHead ? prev.el : mt >= prev.mb ? el : prev.el)
+        const above = runIn ? true : afterHead ? false : mt >= prev.mb
+        let [s, t] = glueShares(cg, owner, above)
+        // a heading's skips are \@startsection's (classstyle.ts puts them in custom properties, in px)
+        const hs = /^H[1-3]$/.test(owner.tagName) ? getComputedStyle(owner) : null
+        const own = hs ? (above ? [hs.getPropertyValue('--g-above-s'), hs.getPropertyValue('--g-above-t')] : ['0', hs.getPropertyValue('--g-below-t')]).map((v) => parseFloat(v)) : null
+        if (own && own.every((v) => !isNaN(v))) {
+          s = gap > 0 ? Math.min(1, own[0] / gap) : 0
+          t = gap > 0 ? own[1] / gap : 0
+        }
         // \\parskip before each paragraph; the parskip package's (paragraphs spaced apart) has plus 2pt,
         // and is a list's \\parsep too
         const ps = el.tagName === 'P' || (spaced && el.tagName === 'LI') ? (spaced ? 2 : 1) * parskip : 0
@@ -906,16 +919,23 @@ export function createPagination(opts: {
           return DecorationSet.create(
             state.doc,
             meta
-              .map((b) => {
+              .flatMap((b) => {
                 if (b.gap !== undefined) {
                   const { gap, fill = 0, top = 0 } = b
-                  return Decoration.widget(b.pos, () => pageGap(gap, fill, top), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}-${top}` })
+                  return [Decoration.widget(b.pos, () => pageGap(gap, fill, top), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}-${top}` })]
                 }
                 const node = state.doc.nodeAt(b.pos)
-                if (!node) return null
-                return Decoration.node(b.pos, b.pos + node.nodeSize, { class: b.nested ? 'pb-in' : 'pb', style: `--pb:${b.margin}px` })
-              })
-              .filter((d): d is Decoration => d !== null),
+                if (!node) return []
+                const attrs = { class: b.nested ? 'pb-in' : 'pb', style: `--pb:${b.margin}px` }
+                const out = [Decoration.node(b.pos, b.pos + node.nodeSize, attrs)]
+                // a run-in head (\paragraph) floats beside the paragraph after it: both move down together
+                const end = b.pos + node.nodeSize
+                if (node.type.name === 'heading' && /^(sub)?paragraph$/.test(node.attrs.cmd ?? '')) {
+                  const nx = state.doc.nodeAt(end)
+                  if (nx?.type.name === 'paragraph') out.push(Decoration.node(end, end + nx.nodeSize, attrs))
+                }
+                return out
+              }),
           )
         }
         return set.map(tr.mapping, tr.doc)
