@@ -82,9 +82,17 @@ export type Item =
   /** cw: the width the browser draws the box at, when it is not TeX's */
   | { k: 'box'; w: number; cw?: number }
   /** glue: natural width, stretch, shrink; fil = infinite stretch; pos = the space character in the document */
-  | { k: 'glue'; w: number; y: number; z: number; fil?: boolean; pos?: number; adv?: number; nobreak?: boolean; carry?: boolean }
+  | { k: 'glue'; w: number; y: number; z: number; fil?: boolean; pos?: number; adv?: number; nobreak?: boolean; carry?: boolean; math?: MathGlue }
   /** penalty: w = width added at a break (the hyphen); f = flagged (a discretionary); hy = only in the second pass */
   | { k: 'pen'; w: number; p: number; f?: boolean; hy?: boolean; pos?: number; final?: boolean }
+
+/** the stretchable glue of an inline formula: its \\medmuskips and \\thickmuskips (mu: px) and the formula's position */
+export interface MathGlue {
+  pos: number
+  med: number
+  thick: number
+  mu: number
+}
 
 export interface Params {
   pretolerance: number
@@ -216,7 +224,7 @@ export function breakParagraph(items: Item[], width: number, P: Params = LATEX_P
         let deactivate = false
         if (bad > INF_BAD || pi <= -10000) {
           // §854: in the final pass, an overfull line is accepted when nothing else is left
-          if (finalPass && minD === AWFUL && actives.length === 1 && keep.length === 0 && bad > INF_BAD) artificial = true
+          if (finalPass && minD === AWFUL && ai === actives.length - 1 && keep.length === 0 && bad > INF_BAD) artificial = true
           else if (bad > threshold) continue // deactivated
           deactivate = true
         } else if (bad > threshold) {
@@ -384,6 +392,8 @@ function tfmName(family: string, bold: boolean, italic: boolean, pt: number): st
 }
 
 let ctx: CanvasRenderingContext2D | null = null
+/** set by the plugin: lay paragraphs out again once a font they wait for has loaded */
+let fontsLoaded: (() => void) | null = null
 const fontCache = new Map<string, Font>()
 
 function fontOf(el: Element): Font {
@@ -418,7 +428,8 @@ function fontOf(el: Element): Font {
     tfm: name && TFM_CHARS[name] ? name : null,
     ready: document.fonts ? document.fonts.check(css) : true,
   }
-  if (!f.ready) document.fonts.load(css).catch(() => {})
+  // a face already loaded fires no 'loadingdone' when a new size or style of it is first asked for: measure again when it is ready
+  if (!f.ready) document.fonts.load(css).then(() => fontsLoaded?.(), () => {})
   fontCache.set(key, f)
   return f
 }
@@ -716,6 +727,16 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
     if (!d || !(d instanceof HTMLElement)) return
     const cs = getComputedStyle(d)
     const w = d.getBoundingClientRect().width + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0)
+    if (child.type.name === 'mathInline') {
+      const m = inlineMath(d, at, parseFloat(getComputedStyle(el).fontSize))
+      if (m) {
+        items.push({ k: 'box', w: m.w, cw: w - m.drawn + m.nominal })
+        // TeX's list: the formula with its glue, then math-off (a zero box, so the space after it can still break)
+        if (m.glue) items.push({ k: 'glue', w: 0, y: m.y, z: m.z, nobreak: true, math: m.glue }, { k: 'box', w: 0 })
+        b.sf = 1000
+        return
+      }
+    }
     items.push(d.matches('.thm-head') || d.querySelector(':scope > .thm-head') ? { k: 'box', w: w + texCorrection(d), cw: w } : { k: 'box', w })
     // \footnote keeps the space factor of what precedes it; math sets 1000
     if (child.type.name !== 'footnote') b.sf = 1000
@@ -729,6 +750,86 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
     }
   })
   return b.finish()
+}
+
+/** the style MathLive gives the spans it draws \\medmuskip and \\thickmuskip as (0.2222em and 0.2778em, rounded up) */
+export const MED_SKIP = 'display:inline-block;width:0.23em'
+export const THICK_SKIP = 'display:inline-block;width:0.28em'
+
+/** LaTeX's \\DeclareMathSizes: the text, script and scriptscript sizes for a text size (pt) */
+function mathSizes(pt: number): [number, number, number] {
+  const t: [number, number, number][] = [[5, 5, 5], [6, 5, 5], [7, 5, 5], [8, 6, 5], [9, 6, 5], [10, 7, 5], [10.95, 8, 6], [12, 8, 6], [14.4, 10, 7], [17.28, 12, 10], [20.74, 14.4, 12], [24.88, 20.74, 14.4]]
+  let best = t[0]
+  for (const r of t) if (Math.abs(r[0] - pt) < Math.abs(best[0] - pt)) best = r
+  return [pt, best[1], best[2]]
+}
+
+/** the cm roman design size LaTeX loads for a size (ot1cmr.fd) */
+function cmr(pt: number) {
+  const d = pt < 5.5 ? 5 : pt < 6.5 ? 6 : pt < 7.5 ? 7 : pt < 8.5 ? 8 : pt < 9.5 ? 9 : pt < 11 ? 10 : pt < 14 ? 12 : 17
+  return `cmr${d}`
+}
+
+/**
+ * An inline formula as TeX sets it in a paragraph (TeX: The Program §719ff, §766).
+ *
+ * Width: MathLive draws every style with the 10pt design of the cm fonts, scaled (scripts at 70% and 50%),
+ * where TeX uses the design size nearest to each style's size (cmr12 at 12pt, cmr7 for a script at 10pt,
+ * which is 14% wider than 70% of cmr10). Each glyph is given TeX's width: the TFM width for the roman
+ * characters, and for the others its drawn advance scaled as cmr's widths scale between the designs.
+ *
+ * Glue: 4mu plus 2mu minus 4mu on each side of a binary operator and 5mu plus 5mu around a relation at
+ * the formula's top level, 18mu being the quad of the math symbols font (the formula's font size).
+ *
+ * w: TeX's width (natural glue); drawn: what the glue spans are drawn at now (with any stretch the page
+ * set); nominal: what MathLive draws them at unstretched.
+ */
+function inlineMath(d: HTMLElement, pos: number, textPx: number) {
+  const latex = d.querySelector('math-field')?.shadowRoot?.querySelector('.ML__latex')
+  const base = latex?.querySelector('.ML__base')
+  if (!latex || !base) return null
+  let med = 0
+  let thick = 0
+  let drawn = 0
+  for (const c of base.children) {
+    const st = c.getAttribute('style')
+    if (st !== MED_SKIP && st !== THICK_SKIP) continue
+    if (st === MED_SKIP) med++
+    else thick++
+    drawn += c.getBoundingClientRect().width
+  }
+  const em = parseFloat(getComputedStyle(base).fontSize)
+  const mu = em / 18
+  // the glyphs: TeX's widths for MathLive's
+  const sizes = mathSizes((textPx * 72.27) / 96)
+  ctx ??= document.createElement('canvas').getContext('2d')!
+  let fix = 0
+  const walk = document.createTreeWalker(base, NodeFilter.SHOW_TEXT)
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const t = n.textContent ?? ''
+    const host = n.parentElement
+    if (!t.trim() || !host) continue
+    const cs = getComputedStyle(host)
+    const fs = parseFloat(cs.fontSize)
+    const pt = sizes[fs > 0.85 * em ? 0 : fs > 0.6 * em ? 1 : 2]
+    const px = (pt * 96) / 72.27
+    const name = cmr(pt)
+    ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+    const adv = ctx.measureText(t).width
+    const tfm = host.classList.contains('ML__cmr') ? tfmWidth(name, px, t) : null
+    // math italic (cmmi) has the designs cmr has; the symbol fonts (cmsy, cmex) none above 10pt
+    const design = host.classList.contains('ML__mathit') ? name : cmr(Math.min(pt, 10))
+    fix += (tfm ?? (adv * px * TFM_CHARS[design].w[50]) / (fs * TFM_CHARS.cmr10.w[50])) - adv
+  }
+  const nominal = (med * 0.23 + thick * 0.28) * em
+  return {
+    w: latex.getBoundingClientRect().width - drawn + (med * 4 + thick * 5) * mu + fix,
+    drawn,
+    nominal,
+    y: (med * 2 + thick * 5) * mu,
+    z: med * 4 * mu,
+    glue: med || thick ? { pos, med, thick, mu } : null,
+  }
 }
 
 /**
@@ -751,6 +852,8 @@ const key = new PluginKey<DecorationSet>('texbreak')
 interface Rel {
   br: { at: number; hy: boolean }[]
   ws: { at: number; px: number }[]
+  /** inline formulas whose glue is set: what each \\medmuskip and \\thickmuskip gains (px, <0: loses) */
+  mg: { at: number; med: number; thick: number }[]
 }
 
 const SAFETY = 0.25 // px left free at the end of a line so rounding never wraps the last word
@@ -758,7 +861,7 @@ const SAFETY = 0.25 // px left free at the end of a line so rounding never wraps
 function decorate(items: Item[], width: number, base: number): Rel | null {
   const res = breakParagraph(items, width)
   if (!res) return null
-  const out: Rel = { br: [], ws: [] }
+  const out: Rel = { br: [], ws: [], mg: [] }
   for (const line of res.lines) {
     const end = items[line.end]
     // the glue is set against a width a hair short of \hsize (rounding must never push a word over)
@@ -796,6 +899,15 @@ function decorate(items: Item[], width: number, base: number): Rel | null {
           break
         }
       }
+    }
+    for (let i = line.start; i < line.end; i++) {
+      const g = items[i]
+      if (g.k !== 'glue' || !g.math || short.fil) continue
+      const m = g.math
+      const r = short.ratio * short.sign
+      const med = r > 0 ? r * 2 * m.mu : r * 4 * m.mu
+      const thick = r > 0 ? r * 5 * m.mu : 0
+      if (Math.abs(med) > 0.001 || Math.abs(thick) > 0.001) out.mg.push({ at: m.pos - base, med: Math.round(med * 1000) / 1000, thick: Math.round(thick * 1000) / 1000 })
     }
     for (const [i, w] of set) {
       const g = items[i] as Extract<Item, { k: 'glue' }>
@@ -900,6 +1012,8 @@ export function texJustify(el: HTMLElement): boolean {
 }
 
 const cache = new WeakMap<PMNode, { key: string; rel: Rel | null }>()
+/** counts font loads: a paragraph measured before one (its equations drawn in a fallback face) is measured again */
+let fontGeneration = 0
 
 function compute(view: EditorView): { decos: Decoration[]; sig: string } {
   const decos: Decoration[] = []
@@ -913,7 +1027,7 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
     if (cs.textAlign !== 'justify') return false
     // the exact content width (clientWidth rounds to whole pixels)
     const width = contentWidth(cs)
-    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.textTransform}`
+    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.textTransform}|${fontGeneration}`
     let c = cache.get(node)
     if (!c || c.key !== k) {
       const items = paragraphItems(view, node, pos, el)
@@ -934,6 +1048,7 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
         ),
       )
     }
+    for (const m of c.rel.mg) decos.push(Decoration.node(pos + m.at, pos + m.at + 1, { style: `--tex-med:${m.med}px;--tex-thick:${m.thick}px` }))
     for (const w of c.rel.ws) decos.push(Decoration.inline(pos + w.at, pos + w.at + 1, { style: `word-spacing:${w.px}px` }))
     return false
   })
@@ -975,10 +1090,12 @@ export const TexBreak = Extension.create({
         view(view) {
           const again = () => {
             fontCache.clear()
+            fontGeneration++
             last = ''
             schedule(view)
           }
           document.fonts?.addEventListener('loadingdone', again)
+          fontsLoaded = again
           const ro = new ResizeObserver(() => schedule(view))
           ro.observe(view.dom)
           schedule(view)
@@ -986,6 +1103,7 @@ export const TexBreak = Extension.create({
             update: (v) => schedule(v),
             destroy: () => {
               document.fonts?.removeEventListener('loadingdone', again)
+              if (fontsLoaded === again) fontsLoaded = null
               ro.disconnect()
             },
           }

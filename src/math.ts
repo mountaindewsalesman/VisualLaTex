@@ -9,6 +9,7 @@ MathfieldElement.fontsDirectory = new URL('fonts/', document.baseURI).href
 MathfieldElement.soundsDirectory = null
 
 import { MATH_ALIASES, normalizeMath } from './aliases'
+import { MED_SKIP, THICK_SKIP } from './texbreak'
 
 const MACROS: Record<string, string> = Object.fromEntries(
   Object.entries(MATH_ALIASES).map(([k, v]) => [k, v]),
@@ -93,6 +94,18 @@ export function setMathMacros(m: Record<string, any>) {
  * Chrome rounds borders and backgrounds to whole pixels (0.75pt in a PDF). Inset box-shadows keep
  * their exact width, so fraction, root and over/underline bars are drawn with them.
  */
+/*
+ * In a paragraph the \medmuskip and \thickmuskip glue of inline math (around binary operators and
+ * relations, at the formula's top level) stretches and shrinks with the line, as in TeX. MathLive
+ * draws that glue as empty inline-block spans 0.23em and 0.28em wide, children of .ML__base; the
+ * line breaker (texbreak.ts) sets how much each one gains or loses in --tex-med and --tex-thick on
+ * the equation's element, which the shadow tree inherits.
+ */
+const MATH_GLUE_CSS = `
+  .ML__base > span[style="${MED_SKIP}"] { width: calc(0.23em + var(--tex-med, 0px)) !important; }
+  .ML__base > span[style="${THICK_SKIP}"] { width: calc(0.28em + var(--tex-thick, 0px)) !important; }
+`
+
 let thinRules: CSSStyleSheet | null = null
 function useThinRules(mf: MathfieldElement) {
   const root = mf.shadowRoot
@@ -104,6 +117,7 @@ function useThinRules(mf: MathfieldElement) {
       .ML__sqrt-line:before { background: none !important; min-height: 1px !important; box-shadow: inset 0 0.04em 0 currentColor; }
       .ML__latex .overline .overline-line:before, .ML__latex .underline .underline-line:before { border-bottom-width: 0 !important; height: 1px; box-shadow: inset 0 -0.04em 0 currentColor; }
       .ML__latex .overline .overline-line:after, .ML__latex .underline .underline-line:after { border-bottom-width: 0 !important; }
+      ${MATH_GLUE_CSS}
     `)
   }
   if (!root.adoptedStyleSheets.includes(thinRules)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, thinRules]
