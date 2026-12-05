@@ -148,7 +148,35 @@ function formulaBox(mf: Element | null): FormulaBox | null {
     }
     rows.sort((x, y) => x - y)
   }
-  return { base: s.bottom, h: s.height, d: b.bottom - s.bottom, left: r.left, right: r.right, fs: parseFloat(getComputedStyle(mf).fontSize) || 16, rows }
+  // rows moved apart by spaceRows make the box taller and deeper
+  const grow = parseFloat((mf as HTMLElement).dataset.rowShift ?? '') || 0
+  return { base: s.bottom, h: s.height + grow, d: b.bottom - s.bottom + grow, left: r.left, right: r.right, fs: parseFloat(getComputedStyle(mf).fontSize) || 16, rows }
+}
+
+/**
+ * The rows of an alignment are \baselineskip + \jot apart (\openup\jot in amsmath's \spread@equation and
+ * eqnarray's \displ@y); MathLive puts them 1.5em apart, which is that at 10pt (12pt + 3pt). Moves them to the
+ * class's spacing, keeping the block centred where it was (aligned, gathered and split are \vcenter'ed).
+ */
+function spaceRows(el: HTMLElement, B: number, jot: number): void {
+  const mf = el.querySelector('math-field') as HTMLElement | null
+  const table = mf?.shadowRoot?.querySelector('.ML__latex > .ML__base > .ML__mtable')
+  if (!mf) return
+  delete mf.dataset.rowShift
+  if (!table) return
+  const fs = parseFloat(getComputedStyle(mf).fontSize) || 16
+  const delta = B + jot - 1.5 * fs
+  let n = 0
+  for (const col of Array.from(table.querySelectorAll(':scope > span > .ML__vlist-t > .ML__vlist-r > .ML__vlist'))) {
+    const entries = Array.from(col.children as HTMLCollectionOf<HTMLElement>).filter((x) => x.querySelector(':scope > .ML__pstrut'))
+    n = Math.max(n, entries.length)
+    entries.forEach((en, i) => {
+      en.dataset.top ??= en.style.top
+      const dy = (i - (entries.length - 1) / 2) * delta
+      en.style.top = `calc(${en.dataset.top} + ${dy.toFixed(3)}px)`
+    })
+  }
+  if (n > 1) mf.dataset.rowShift = (((n - 1) / 2) * delta).toFixed(3)
 }
 
 /** amsmath's alignment displays (and eqnarray): TeX's §1206, not §1199 */
@@ -372,6 +400,10 @@ export function layoutDisplays(root: HTMLElement): boolean {
   const displays = Array.from(root.querySelectorAll<HTMLElement>('.math-display'))
   const v = cs.getPropertyValue('--tex-display').trim().split(/\s+/).map(Number)
   const tex = v.length >= 6 && v.every((x) => Number.isFinite(x))
+  if (tex) {
+    const [, , , , jot, B] = v.map((x) => x * PT)
+    for (const el of displays) spaceRows(el, B, jot)
+  }
   const tagged = new Map<HTMLElement, HTMLElement[]>()
   for (const el of displays) {
     const f = formulaBox(el.querySelector('math-field'))
