@@ -803,3 +803,7 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
   .ProseMirror > p:has(.pgap) { break-inside: auto; orphans: 1; widows: 1; }
   .pgap > span + span { height: var(--print-h) !important; }
 }
+
+/* TeX's ligatures (ff fi fl ffi ffl, quotes, dashes) in text, none in typewriter; no discretionary ones */
+.ProseMirror { font-variant-ligatures: common-ligatures; font-feature-settings: 'liga' 1, 'dlig' 0; }
+.ProseMirror code, .ProseMirror pre, .ProseMirror .tt { font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'dlig' 0; }

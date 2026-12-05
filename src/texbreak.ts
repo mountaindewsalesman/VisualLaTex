@@ -359,6 +359,8 @@ interface Font {
   extra: number
   /** the width the browser gives a space character in this font */
   adv: number
+  /** the drawn width of a no-break space (Latin Modern's is wider than its space) */
+  nbsp: number
   hyphen: number
   /** false if the face is not loaded yet (measuring would use a fallback) */
   ready: boolean
@@ -399,6 +401,7 @@ function fontOf(el: Element): Font {
   const italic = cs.fontStyle !== 'normal'
   const name = tfmName(cs.fontFamily, bold, italic, (px * 72.27) / 96)
   const adv = ctx.measureText(' ').width
+  const nbsp = ctx.measureText('\u00a0').width
   // fonts we have no TeX metrics for: glue from the space of the face itself, in cmr10's proportions
   const [sp, st, sh, ex] = name && TFM[name] ? TFM[name].map((v) => v * px) : [adv, adv / 2, adv / 3, adv / 3]
   const f: Font = {
@@ -410,6 +413,7 @@ function fontOf(el: Element): Font {
     shrink: sh,
     extra: ex,
     adv,
+    nbsp,
     hyphen: name && TFM_CHARS[name] ? TFM_CHARS[name].w[45] * px : ctx.measureText('-').width,
     tfm: name && TFM_CHARS[name] ? name : null,
     ready: document.fonts ? document.fonts.check(css) : true,
@@ -628,7 +632,7 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
       y = (y * s) / 1000
       z = (z * 1000) / s
     }
-    items.push({ k: 'glue', w, y, z, pos: at, adv: f.adv, nobreak })
+    items.push({ k: 'glue', w, y, z, pos: at, adv: nobreak ? f.nbsp : f.adv, nobreak })
     afterGlue = true
   }
   node.forEach((child, offset) => {

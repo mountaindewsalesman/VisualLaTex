@@ -107,6 +107,16 @@ y &= 2
     expect(second.doc.content![0].type).toBe('title')
   })
 
+  it("shows TeX's input quotes as typeset and exports the original characters", () => {
+    const src = "It's a `quote' and ``double'' -- en --- em \\texttt{it's}.\n"
+    const r = fromLatex(`\\begin{document}\n${src}\\end{document}`)
+    const text = JSON.stringify(r.doc)
+    expect(text).toContain('It’s a ‘quote’ and “double” – en — em')
+    expect(text).toContain("it's")
+    const tex = toLatex(r.doc, { ...DEFAULT_SETTINGS, ...r.settings }, 'T').tex
+    expect(tex).toContain("It's a `quote' and ``double'' -- en --- em")
+  })
+
   it('round-trips figures through a zip image map', () => {
     const src = 'data:image/png;base64,AAAA'
     const { tex, images } = toLatex(

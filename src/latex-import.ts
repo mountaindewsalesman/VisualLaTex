@@ -363,24 +363,30 @@ class Parser {
         i++
         continue
       }
-      if (c === '-' && s.startsWith('---', i)) {
+      if (c === '-' && !st.code && s.startsWith('---', i)) {
         this.text('—', st)
         i += 3
         continue
       }
-      if (c === '-' && s.startsWith('--', i)) {
+      if (c === '-' && !st.code && s.startsWith('--', i)) {
         this.text('–', st)
         i += 2
         continue
       }
-      if (c === '`' && s[i + 1] === '`') {
+      if (c === '`' && !st.code && s[i + 1] === '`') {
         this.text('“', st)
         i += 2
         continue
       }
-      if (c === "'" && s[i + 1] === "'") {
+      if (c === "'" && !st.code && s[i + 1] === "'") {
         this.text('”', st)
         i += 2
+        continue
+      }
+      // OT1 position 0x27 is the right quote, 0x60 the left quote (not in \texttt)
+      if ((c === "'" || c === '`') && !st.code) {
+        this.text(c === "'" ? '’' : '‘', st)
+        i++
         continue
       }
       if (c === '\\') {
