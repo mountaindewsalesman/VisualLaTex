@@ -15,6 +15,7 @@ import { Vspace } from './vspace'
 import { TextCaseMark } from './textcase'
 import { Footnote, textLatexToHtml } from './footnote'
 import { applyClassStyle, dateAsFootnote } from './classstyle'
+import { DescLabel, labelText } from './lists'
 import { marginsFromPreamble, type Margins } from './geometry'
 import { setEnvNamesFromPreamble } from './envs'
 import { SpellCheck, spellEnabled, setSpellEnabled, setDocumentDictionary } from './spell'
@@ -100,6 +101,7 @@ function applySettings() {
   pagesEl.style.setProperty('--margin-l', `${g.left ?? g.margin}px`)
   pagesEl.style.setProperty('--margin-r', `${g.right ?? g.margin}px`)
   pagesEl.style.setProperty('--text-w', `${p.width - (g.left ?? g.margin) - (g.right ?? g.margin)}px`)
+  pagesEl.style.setProperty('--text-h', `${p.height - g.margin - (g.bottom ?? g.margin)}px`)
   // TeX points (1/72.27in, not CSS's 1/72in); LaTeX's 11pt option sets \\normalsize at 10.95pt
   pagesEl.style.fontSize = `${((settings.fontSize === 11 ? 10.95 : settings.fontSize) * 96) / 72.27}px`
   pagesEl.classList.toggle('numbered-sections', settings.numberSections)
@@ -198,6 +200,34 @@ const LatexAttrs = Extension.create({
         },
       },
       {
+        types: ['bulletList'],
+        attributes: {
+          // \begin{description}: labels are bold runs, no bullets
+          desc: { default: null, renderHTML: (a) => (a.desc ? { 'data-desc': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-desc') ? true : null) },
+        },
+      },
+      {
+        types: ['bulletList', 'orderedList', 'blockquote'],
+        attributes: {
+          // the list began in a paragraph (horizontal mode): no \partopsep around it
+          hm: { default: null, renderHTML: (a) => (a.hm ? { 'data-hm': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-hm') ? true : null) },
+        },
+      },
+      {
+        types: ['listItem'],
+        attributes: {
+          // \item[label] of itemize / enumerate: the label as written
+          lbl: { default: null, renderHTML: (a) => (a.lbl ? { 'data-lbl': labelText(String(a.lbl)), 'data-lbl-tex': a.lbl } : {}), parseHTML: (el) => el.getAttribute('data-lbl-tex') },
+        },
+      },
+      {
+        types: ['blockquote'],
+        attributes: {
+          // quote, quotation or verse
+          kind: { default: null, renderHTML: (a) => (a.kind ? { 'data-kind': a.kind } : {}), parseHTML: (el) => el.getAttribute('data-kind') },
+        },
+      },
+      {
         types: ['title'],
         attributes: {
           maketitle: { default: null, renderHTML: (a) => (a.maketitle ? { 'data-maketitle': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-maketitle') ? true : null) },
@@ -261,6 +291,7 @@ const editor = new Editor({
     Vspace,
     TextCaseMark,
     AuthorCol,
+    DescLabel,
     Footnote,
     RawInline,
   ],

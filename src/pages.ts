@@ -3,6 +3,9 @@ import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { texJustify } from './texbreak'
+import { floatSpec, syncFigures } from './figure'
+import { FloatPlacer, floatParams, type Flt } from './floats'
+import { listGapGlue, readListGlue } from './lists'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -88,8 +91,37 @@ interface Break {
   nested?: boolean
   /** space that belongs to the block itself and stays at the top of the page (a chapter's \\vspace*, a title page's gap); in print it is added to the margin */
   extra?: number
-  /** the document's first block, moved down by its own space (no page break before it) */
+  /** a break inside a paragraph before part `piece` of the inline formula at pos, which is broken across lines */
+  piece?: number
+  /** pages of floats between this break's page and the page it breaks to */
+  skip?: number
+  /** in print, the space above the block on its sheet (the top margin and the top floats) */
+  ptop?: number
+  /** the document's first block, moved down by floats at the top of the first page */
   first?: boolean
+  /** the document's first block on a title page, moved down by its own space above (the stretch before the block) */
+  tpFirst?: boolean
+}
+
+/** a float: where pagination sets it (pages.ts and floats.ts) */
+interface FloatBox extends Flt {
+  pos: number
+  node: PMNode
+  el: HTMLElement
+  /** placed before the block items[before] */
+  before: number
+  /** set in the text (h): its margins, as the text flow sets them */
+  mt: number
+  mb: number
+  /** the box's height in the layout (TeX's \\ht differs by the caption's last depth) */
+  domH: number
+}
+
+/** where a float is drawn: in the text (h) or at y (the top of the box, from the top of the editor) */
+interface FloatMark {
+  pos: number
+  here: boolean
+  y: number
 }
 
 /** blocks whose children (paragraphs, displays, lists) can be set on different pages, as LaTeX does */
@@ -126,15 +158,17 @@ interface Item {
  * The document position where the visual line starting at clientTop begins, found by a
  * binary search over the paragraph's characters and inline atoms (works off-screen too).
  */
-function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number {
-  type U = { node: globalThis.Node; off: number; atom?: HTMLElement }
+function lineStart(view: EditorView, el: HTMLElement, clientTop: number): { pos: number; piece: number } {
+  /** piece: the part of an inline formula broken across lines (texbreak.ts), drawn by atom */
+  type U = { node: globalThis.Node; off: number; atom?: HTMLElement; piece?: number }
   const units: U[] = []
   const walk = (n: globalThis.Node) => {
     for (const c of Array.from(n.childNodes)) {
       if (c.nodeType === 3) for (let k = 0; k < (c.textContent ?? '').length; k++) units.push({ node: c, off: k })
       else if (c instanceof HTMLElement) {
         if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap') || c.classList.contains('tex-br')) continue
-        if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
+        if (c.classList.contains('tex-split') && !c.classList.contains('editing')) c.querySelectorAll<HTMLElement>(':scope > .ml-piece').forEach((p, k) => units.push({ node: c, off: 0, atom: p, piece: k }))
+        else if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
         else walk(c)
       }
     }
@@ -165,12 +199,13 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number
   // would print at the start of the next page's first line and push it down
   while (lo < units.length && !units[lo].atom && /\s/.test(units[lo].node.textContent![units[lo].off])) lo++
   const u = units[lo]
-  if (!u) return -1
+  if (!u) return { pos: -1, piece: 0 }
   try {
-    if (u.atom) return view.posAtDOM(u.atom.parentNode!, Array.prototype.indexOf.call(u.atom.parentNode!.childNodes, u.atom))
-    return view.posAtDOM(u.node, u.off)
+    const atom = u.piece !== undefined ? (u.node as HTMLElement) : u.atom
+    if (atom) return { pos: view.posAtDOM(atom.parentNode!, Array.prototype.indexOf.call(atom.parentNode!.childNodes, atom)), piece: u.piece ?? 0 }
+    return { pos: view.posAtDOM(u.node, u.off), piece: 0 }
   } catch {
-    return -1
+    return { pos: -1, piece: 0 }
   }
 }
 
@@ -339,6 +374,7 @@ function measureGlue(root: HTMLElement, cg: ClassGlue): Glue[] {
   const out: Glue[] = []
   const p = root.querySelector(':scope > p')
   const spaced = !!p && parseFloat(getComputedStyle(p).marginBottom) > 0
+  const lists = readListGlue(getComputedStyle(root))
   const walk = (parent: Element) => {
     let prev: { el: HTMLElement; bottom: number; mb: number } | null = null
     for (const el of Array.from(parent.children)) {
@@ -367,7 +403,9 @@ function measureGlue(root: HTMLElement, cg: ClassGlue): Glue[] {
         // \\parskip before each paragraph; the parskip package's (paragraphs spaced apart) has plus 2pt,
         // and is a list's \\parsep too
         const ps = el.tagName === 'P' || (spaced && el.tagName === 'LI') ? (spaced ? 2 : 1) * parskip : 0
-        const g = { y: r.top - base, s: gap * s, t: gap * t + ps, sumS: 0, sumT: 0 }
+        // the skips of a list: the class's \topsep, \itemsep, \parsep... with their own stretch and shrink
+        const lg = lists ? listGapGlue(el, prev.el, lists) : null
+        const g = lg && lg[0] > 0 ? { y: r.top - base, s: lg[2] * (gap / lg[0]), t: lg[1] * (gap / lg[0]), sumS: 0, sumT: 0 } : { y: r.top - base, s: gap * s, t: gap * t + ps, sumS: 0, sumT: 0 }
         if (g.s > 0 || g.t > 0) out.push(g)
       }
       if (el.classList.contains('env-block')) {
@@ -434,7 +472,7 @@ function penaltyBefore(el: HTMLElement, prev?: HTMLElement): number {
   return 0
 }
 
-function pageGap(gap: number, fill: number, top: number) {
+function pageGap(gap: number, fill: number, top: number, skip = 0) {
   const wrap = document.createElement('span')
   wrap.className = 'pgap'
   wrap.contentEditable = 'false'
@@ -449,8 +487,23 @@ function pageGap(gap: number, fill: number, top: number) {
   const b = document.createElement('span')
   b.style.height = `${Math.max(0, gap - first)}px`
   b.style.setProperty('--print-h', `${top}px`)
-  wrap.append(a, b)
+  wrap.append(a)
+  // in print, a page of floats in between is a line a sheet high (on screen the gap spans it)
+  for (let i = 0; i < skip; i++) {
+    const s = document.createElement('span')
+    s.className = 'pgap-skip'
+    wrap.append(s)
+  }
+  wrap.append(b)
   return wrap
+}
+
+/** an empty block that, in print, breaks to a page of floats (pages.ts sets the floats on it) */
+function fpSkip() {
+  const d = document.createElement('div')
+  d.className = 'fp-skip'
+  d.contentEditable = 'false'
+  return d
 }
 
 export function noteHtml(n: Pick<Note, 'html' | 'num'>) {
@@ -478,6 +531,7 @@ export function createPagination(opts: {
 }) {
   let scheduled = false
   let current: Break[] = []
+  let currentMarks: FloatMark[] = []
   let pageCount = 0
   let sheetsKey = ''
   let headsKey = ''
@@ -584,12 +638,48 @@ export function createPagination(opts: {
     const contentBottom = (k: number) => k * pitch + g.height - (g.bottom ?? g.margin)
 
     const counter: { n: number; s?: number } = { n: 0 }
+    syncFigures(view)
     opts.container.classList.add('measuring')
     markShortDisplays(opts.container)
     const items: Item[] = []
+    const floats: FloatBox[] = []
+    // the body's size: the float parameters of 10, 11 and 12pt, the depth of a line
+    const fs0 = parseFloat(getComputedStyle(view.dom).fontSize) || 16
     view.state.doc.forEach((node, offset) => {
       const el = view.nodeDOM(offset) as HTMLElement | null
       if (!el || !(el instanceof HTMLElement)) return
+      // figures and tables that float leave the text (measured out of it, .measuring sets them aside)
+      const spec = node.type.name === 'figure' ? floatSpec(node.attrs.float) : node.type.name === 'table' && node.attrs.float ? floatSpec(node.attrs.fps ?? 'h') : null
+      if (spec) {
+        const cs = getComputedStyle(el)
+        const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+        const domH = el.getBoundingClientRect().height
+        let h = domH - pad
+        let mt = parseFloat(cs.marginTop) || 0
+        let mb = parseFloat(cs.marginBottom) || 0
+        if (node.type.name === 'figure') {
+          // the box ends at the caption's last baseline and depth (a descender's, 0.194em in cmr), not the line box's
+          const cap = el.querySelector('.fig-caption')
+          if (node.attrs.caption && cap) {
+            const lastLine = (cap.textContent ?? '').split(/\n/).pop() ?? ''
+            const brs = cap.querySelectorAll('.tex-br')
+            let tail = lastLine
+            if (brs.length) {
+              const r = document.createRange()
+              r.setStartAfter(brs[brs.length - 1])
+              r.setEndAfter(cap.lastChild!)
+              tail = r.toString()
+            }
+            const lh = parseFloat(getComputedStyle(cap).lineHeight) || fs0 * 1.2
+            const depthCss = Math.max(0, (lh - 1.417 * fs0) / 2 + 0.29 * fs0)
+            h += (/[gjpqy,;()[\]Q/]/.test(tail) ? 0.194 * fs0 : 0) - depthCss
+          }
+          // set in the text: \intextsep above and below (\@addtocurcol)
+          mt = mb = -1
+        }
+        floats.push({ id: floats.length, type: node.type.name, spec, h, pos: offset, node, el, before: items.length, mt, mb, domH })
+        return
+      }
       if (!el.getClientRects().length) {
         // hidden (e.g. amsart's date, printed as a footnote): only its notes count, on the block before
         const notes = opts.notes ? opts.notes(node, counter) : []
@@ -609,6 +699,14 @@ export function createPagination(opts: {
       })
     })
     const cg = CLASS_GLUE[getComputedStyle(view.dom).getPropertyValue('--tex-glue').trim()] ?? CLASS_GLUE.std
+    /** the margins of the blocks next to floats, unbroken (a break's margin replaces the top one) */
+    const margins = new Map<HTMLElement, [number, number]>()
+    for (const f of floats)
+      for (const it of [items[f.before - 1], items[f.before], items[0]])
+        if (it && !margins.has(it.el)) {
+          const cs = getComputedStyle(it.el)
+          margins.set(it.el, [parseFloat(cs.marginTop) || 0, parseFloat(cs.marginBottom) || 0])
+        }
     const glue = measureGlue(view.dom, cg)
     const textWidth = (opts.container.querySelector('.ProseMirror') as HTMLElement | null)?.clientWidth ?? 624
     const sepH = measureNotes(items.flatMap((it) => it.notes), textWidth - (g.left ?? g.margin) - (g.right ?? g.margin))
@@ -633,18 +731,47 @@ export function createPagination(opts: {
       const h = (fnUsed[k] ?? 0) + extra
       return h > 0 ? h + sepH : 0
     }
-    const limit = (k: number, extra = 0) => contentBottom(k) - area(k, extra)
+
+    // LaTeX's float placement (floats.ts): \\@colht is the text height; floats at the top of a page push
+    // its text down, floats at the bottom shorten it (\\@colroom)
+    const placer = new FloatPlacer(floatParams(cg === CLASS_GLUE.ams ? 'ams' : 'std', (fs0 * 72.27) / 96, contentBottom(0) - contentTop(0)))
+    const FP = placer.P
+    for (const f of floats) {
+      if (f.mt < 0) f.mt = f.mb = FP.intextsep
+      // \\@largefloatcheck: a float taller than the page counts as \\textheight
+      f.h = Math.min(f.h, FP.colht)
+    }
+    /** where the text of page k starts: below its top floats */
+    const textTop = (k: number) => contentTop(k) + placer.topArea(k)
+    const limit = (k: number, extra = 0) => contentBottom(k) - area(k, extra) - placer.botArea(k)
     /** where each page starts, in the unbroken layout's coordinates (the first page at the top) */
     const pageStart: number[] = [-Infinity]
+    /** the glue of page k's text between from and to, and that of its floats */
+    const pageGlue = (k: number, from: number, to: number) => {
+      const a = glueBetween(glue, from, to)
+      const b = placer.glue(k)
+      return { s: a.s + b.s, t: a.t + b.t }
+    }
+    /** the break that starts each page (moved down when a float goes to the top of that page) */
+    const opener: (Break | undefined)[] = []
+    /** the page the text is on, and the baseline of its last line on each page */
+    let curPage = 0
+    const lastBase: number[] = []
     /** the last line or block set on the current page: its baseline (with the breaks) and bottom (without) */
     let last: { base: number; y: number; page: number } | null = null
-    const startPage = (k: number, y: number) => {
+    const startPage = (k: number, y: number, b?: Break) => {
       pageStart[k] = y
+      opener[k] = b
+      curPage = k
       last = null
     }
     const setLast = (base: number, y: number) => {
       last = { base, y, page: Math.max(0, Math.floor((base - 1) / pitch)) }
+      curPage = last.page
+      lastBase[last.page] = base
     }
+    /** a break to the text of page n: the print margin above it is the sheet's top margin and n's top floats */
+    const printTop = (target: number, n: number) => Math.round((target - n * pitch) * 100) / 100
     /**
      * Whether a line or block whose baseline is at base (bottom y in the unbroken layout) goes on page k.
      * It does when it fits. When it fits only by shrinking the glue between the blocks of the page
@@ -655,7 +782,7 @@ export function createPagination(opts: {
     /** the cost of a break on page k after a line or block whose baseline is at base (bottom y unbroken) */
     const breakCost = (k: number, own: number, base: number, y: number, penalty: number): number => {
       const lim = limit(k, own)
-      const gl = glueBetween(glue, pageStart[k] ?? -Infinity, y)
+      const gl = pageGlue(k, pageStart[k] ?? -Infinity, y)
       if (base <= lim + SLACK) return cost(badness(Math.max(0, lim - base), gl.t), penalty)
       return base - lim <= gl.s ? cost(badness(base - lim, gl.s), penalty) : Infinity
     }
@@ -664,10 +791,10 @@ export function createPagination(opts: {
       if (base <= lim + SLACK) return true
       const from = pageStart[k] ?? -Infinity
       const over = base - lim
-      const shrink = glueBetween(glue, from, y).s
+      const shrink = pageGlue(k, from, y).s
       if (over > shrink) return false
       if (!last || last.page !== k) return true
-      const under = badness(Math.max(0, lim - last.base), glueBetween(glue, from, last.y).t)
+      const under = badness(Math.max(0, lim - last.base), pageGlue(k, from, last.y).t)
       return cost(badness(over, shrink), penAfter) <= cost(under, penBefore)
     }
     // a block's box ends a little below its last baseline (the line box under Latin Modern's hhea
@@ -696,12 +823,74 @@ export function createPagination(opts: {
         i = j
       }
     }
+    /** the depth of a page's last line (\\@pagedp): a descender's, as most lines have one */
+    const lastDepth = 0.194 * fs
+
     let offset = 0
     let prevBottom = 0
     let forceNext = false
     let breakPage = 0
     let lastBottom = 0
+
+    /** text and floats already on page k move down by d: a float went to its top */
+    const shiftPage = (k: number, d: number) => {
+      const b = opener[k]
+      if (b) {
+        if (b.gap !== undefined) {
+          b.gap = Math.round((b.gap + d) * 10) / 10
+          b.top = Math.round(((b.top ?? 0) + d) * 100) / 100
+        } else {
+          b.margin = Math.round((b.margin + d) * 10) / 10
+          b.ptop = Math.round(((b.ptop ?? g.margin) + d) * 100) / 100
+        }
+      } else if (k === 0 && items.length) {
+        const mt = margins.get(items[0].el)?.[0] ?? 0
+        const nb: Break = { pos: items[0].pos, margin: Math.round((mt + d) * 10) / 10, first: true }
+        breaks.unshift(nb)
+        opener[0] = nb
+      }
+      if (ends[k] !== undefined && Number.isFinite(ends[k])) ends[k] += d
+      if (lastBase[k] !== undefined) lastBase[k] += d
+      const l = last as { base: number; y: number; page: number } | null
+      if (l && l.page === k) l.base += d
+      offset += d
+    }
+
+    /** where each float is drawn */
+    const marks: FloatMark[] = []
+    const collapse = (a: number, b: number) => Math.max(a, b, 0) + Math.min(a, b, 0)
+    /** \\@addtocurcol for the floats between items[i - 1] and items[i] */
+    const meetFloats = (i: number) => {
+      for (const f of floats) {
+        if (f.before !== i) continue
+        const k = curPage
+        const l = last as { base: number; y: number; page: number } | null
+        // \\@pageht: the text so far on this page (with its depth) and its footnotes
+        const pageht = (l && l.page === k ? Math.max(0, l.base + lastDepth - textTop(k)) : 0) + area(k, 0)
+        const topBefore = placer.topArea(k)
+        const res = placer.addToCurCol(f, k, pageht)
+        if (res === 'top') shiftPage(k, placer.topArea(k) - topBefore)
+        else if (res === 'here') {
+          // in the text: \\vskip\\intextsep, the box, \\vskip\\intextsep (the box's own margins, collapsing
+          // with those of the blocks around it as the browser collapses them)
+          const prev = items[i - 1]
+          const next = items[i]
+          const pm = prev ? (margins.get(prev.el)?.[1] ?? 0) : 0
+          const nm = next ? (margins.get(next.el)?.[0] ?? 0) : 0
+          const delta = collapse(pm, f.mt) + f.domH + collapse(f.mb, nm) - collapse(pm, nm)
+          const y = (prev ? prev.bottom : 0) + offset + collapse(pm, f.mt)
+          offset += delta
+          // the next block's break (if any) is measured from the float's bottom
+          prevBottom += collapse(pm, nm) - collapse(f.mb, nm)
+          endAt(y + f.domH)
+          if (l) setLast(l.base + delta, l.y)
+          marks.push({ pos: f.pos, here: true, y })
+        }
+      }
+    }
+
     items.forEach((it, i) => {
+      meetFloats(i)
       const top = it.top + offset
       let h = it.bottom - it.top
       const own = it.notes.reduce((a, n) => a + n.h, 0)
@@ -715,20 +904,27 @@ export function createPagination(opts: {
       const tpAt = tpGap.get(i)
       let extra = chapter ? it.marginTop : 0
       if (tpAt !== undefined) extra = it.marginTop + tpAt
+      let newPage = k
+      let fromPage = k
       if (forceNext) {
-        target = contentTop(breakPage + 1) + extra
+        fromPage = breakPage
+        newPage = placer.nextTextPage(breakPage)
+        target = textTop(newPage) + extra
+
         forceNext = false
       } else if ((chapter || tpAt !== undefined) && i > 0) {
         const prevPage = Math.max(0, Math.floor((prevBottom + offset - 1) / pitch))
-        target = contentTop(prevPage + 1) + extra
+        fromPage = prevPage
+        newPage = placer.nextTextPage(prevPage)
+        target = textTop(newPage) + extra
       } else if (tpAt !== undefined) {
         // the document's first block: its space above is the gap
-        breaks.push({ pos: it.pos, margin: Math.round((it.marginTop + tpAt) * 10) / 10, first: true })
+        breaks.push({ pos: it.pos, margin: Math.round((it.marginTop + tpAt) * 10) / 10, tpFirst: true })
         offset += tpAt
       } else if (top < contentTop(k) - 0.5 && i > 0) {
         // landed in a top margin / gap after an oversized block
-        target = contentTop(k)
-      } else if (top + h - lineDepth > limit(k, own) + SLACK && top > contentTop(k) + 1 && !it.manual) {
+        target = textTop(k)
+      } else if (top + h - lineDepth > limit(k, own) + SLACK && top > textTop(k) + 1 && !it.manual) {
         // a paragraph is split between pages at a line, an environment or a list between or inside
         // its children; anything else goes on this page whole or moves to the next
         const penB = penaltyBefore(it.el, items[i - 1]?.el)
@@ -742,12 +938,17 @@ export function createPagination(opts: {
                 ? { shift: 0, page: k }
                 : null
         if (r) offset += r.shift
-        else target = contentTop(k + 1)
+        else {
+          newPage = placer.nextTextPage(k)
+          target = textTop(newPage)
+        }
       }
       if (target !== null && i > 0) {
         const margin = target - prevBottom - offset
-        breaks.push({ pos: it.pos, margin: Math.round(margin * 10) / 10, ...(extra ? { extra } : {}) })
-        startPage(Math.floor(target / pitch), it.top)
+        const b: Break = { pos: it.pos, margin: Math.round(margin * 10) / 10, ptop: printTop(target, newPage), skip: Math.max(0, newPage - fromPage - 1), ...(extra ? { extra } : {}) }
+        breaks.push(b)
+        startPage(newPage, it.top, b)
+
         offset += target - top
       }
       setLast(it.bottom + offset - lineDepth, it.bottom)
@@ -773,6 +974,7 @@ export function createPagination(opts: {
       prevBottom = it.bottom
       lastBottom = it.bottom + offset
     })
+    meetFloats(items.length)
 
     /**
      * Splits a paragraph that crosses the bottom of page k (and any page after) at line starts,
@@ -782,7 +984,7 @@ export function createPagination(opts: {
     function splitLines(v: EditorView, it: Piece, off: number, k: number, own: number, penBefore: number, penAfter: number, lastLine = false): { shift: number; page: number } | null {
       opts.container.classList.add('measuring')
       const lines = lineBoxes(it.el, v.dom)
-      const found = lines.map((ln) => ({ pos: lineStart(v, it.el, ln.clientTop), top: ln.top }))
+      const found = lines.map((ln) => ({ ...lineStart(v, it.el, ln.clientTop), top: ln.top }))
       opts.container.classList.remove('measuring')
       // a text box reaches the face's descent (Latin Modern's hhea: 0.29em) below the baseline
       const depth = 0.29 * (parseFloat(getComputedStyle(it.el).fontSize) || 0)
@@ -799,14 +1001,18 @@ export function createPagination(opts: {
       const breakBefore = (j: number) => {
         const y = lines[j].top + off + shift
         endAt(lines[j - 1].bottom + off + shift)
+        lastBase[page] = baseOf(j - 1, shift)
         const pageEnd = (page + 1) * pitch - g.gap
-        const gap = contentTop(page + 1) - y
-        pieces.push({ pos: found[j].pos, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1), top: Math.round((contentTop(page + 1) - (page + 1) * pitch) * 100) / 100 })
+        // the next page with text (pages of floats may come first) and its top floats
+        const n = placer.nextTextPage(page)
+        const gap = textTop(n) - y
+        const b: Break = { pos: found[j].pos, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1), top: printTop(textTop(n), n), skip: n - page - 1, ...(found[j].piece ? { piece: found[j].piece } : {}) }
+        pieces.push(b)
         shift += gap
-        page += 1
-        startPage(page, lines[j].top)
+        page = n
+        startPage(page, lines[j].top, b)
       }
-      const valid = (j: number) => found[j].pos > it.pos + 1 && found[j].pos < it.pos + it.node.nodeSize - 1
+      const valid = (j: number) => (found[j].pos > it.pos + 1 || (found[j].piece > 0 && found[j].pos > it.pos)) && found[j].pos < it.pos + it.node.nodeSize - 1
       if (lastLine) {
         if (!valid(n - 1)) return null
         breakBefore(n - 1)
@@ -920,31 +1126,78 @@ export function createPagination(opts: {
           }
         }
         if (!prev) return null
-        const target = contentTop(page + 1)
+        // the next page with text (pages of floats may come first) and its top floats
+        const n = placer.nextTextPage(page)
+        const target = textTop(n)
         endAt(prev.bottom + off + shift)
-        breaks.push({ pos: c.pos, margin: Math.round((target - (prev.bottom + off + shift)) * 10) / 10, nested: true })
+        const b: Break = { pos: c.pos, margin: Math.round((target - (prev.bottom + off + shift)) * 10) / 10, nested: true, ptop: printTop(target, n), skip: n - page - 1 }
+        breaks.push(b)
         shift += target - top
-        page += 1
-        startPage(page, c.top)
+        page = n
+        startPage(page, c.top, b)
         moved = j
         j--
       }
       return { shift, page }
     }
 
-    let pages = Math.max(1, Math.floor(Math.max(0, lastBottom - 1) / pitch) + 1)
-    if (forceNext) pages += 1 // trailing manual break
+    let textPages = Math.max(1, Math.floor(Math.max(0, lastBottom - 1) / pitch) + 1)
+    if (forceNext) textPages += 1 // trailing manual break
+    // \end{document}'s \clearpage: what is still deferred goes on pages of floats
+    const pages = Math.max(textPages, placer.clearPage(textPages - 1))
     renderSheets(pages, g)
     renderHeads(g)
     lastPageEnds()
     renderNotes(pageNotes, g, ends.map((e) => (Number.isFinite(e) ? e : (undefined as unknown as number))))
 
+    // where the floats at the tops and bottoms of pages and on pages of floats go (\@makecol, \@cflt,
+    // \@cflb: \floatsep between floats, \textfloatsep between them and the text)
+    placer.pages.forEach((pg, k) => {
+      if (!pg) return
+      let y = contentTop(k)
+      for (const f of pg.top as FloatBox[]) {
+        marks.push({ pos: f.pos, here: false, y })
+        y += f.h + FP.floatsep
+      }
+      if (pg.bot.length) {
+        // \raggedbottom: the bottom floats follow the text (and its footnotes) at \textfloatsep; after
+        // \newpage or at the end (\vfil) they sit at the foot of the page
+        const e = ends[k]
+        y =
+          e === undefined || !Number.isFinite(e)
+            ? contentBottom(k) - placer.botArea(k) + FP.textfloatsep
+            : (pageNotes[k]?.length ? k * pitch + e + area(k, 0) : (lastBase[k] ?? k * pitch + e - lineDepth) + lastDepth) + FP.textfloatsep
+        for (const f of pg.bot as FloatBox[]) {
+          marks.push({ pos: f.pos, here: false, y })
+          y += f.h + FP.floatsep
+        }
+      }
+      if (pg.fpage) {
+        const tops = placer.floatPageTops(pg.fpage)
+        ;(pg.fpage as FloatBox[]).forEach((f, j) => marks.push({ pos: f.pos, here: false, y: contentTop(k) + tops[j] }))
+      }
+    })
+    // (none should be left: \clearpage sets them all) out of the text all the same
+    for (const f of floats) if (!marks.some((m) => m.pos === f.pos)) marks.push({ pos: f.pos, here: false, y: contentTop(pages - 1) })
+    for (const m of marks) m.y = Math.round(m.y * 10) / 10
+
     const same =
       breaks.length === current.length &&
-      breaks.every((b, i) => b.pos === current[i].pos && Math.abs(b.margin - current[i].margin) < 0.6 && Math.abs((b.gap ?? 0) - (current[i].gap ?? 0)) < 0.6)
+      breaks.every(
+        (b, i) =>
+          b.pos === current[i].pos &&
+          b.piece === current[i].piece &&
+          Math.abs(b.margin - current[i].margin) < 0.6 &&
+          Math.abs((b.gap ?? 0) - (current[i].gap ?? 0)) < 0.6 &&
+          (b.ptop ?? 0) === (current[i].ptop ?? 0) &&
+          (b.top ?? 0) === (current[i].top ?? 0) &&
+          (b.skip ?? 0) === (current[i].skip ?? 0),
+      ) &&
+      JSON.stringify(marks) === JSON.stringify(currentMarks)
     if (!same) {
       current = breaks
-      view.dispatch(view.state.tr.setMeta(key, breaks).setMeta('addToHistory', false))
+      currentMarks = marks
+      view.dispatch(view.state.tr.setMeta(key, { breaks, marks }).setMeta('addToHistory', false))
     }
   }
 
@@ -960,30 +1213,49 @@ export function createPagination(opts: {
     state: {
       init: () => DecorationSet.empty,
       apply(tr, set, _old, state) {
-        const meta = tr.getMeta(key) as Break[] | undefined
+        const meta = tr.getMeta(key) as { breaks: Break[]; marks: FloatMark[] } | undefined
         if (meta) {
-          return DecorationSet.create(
-            state.doc,
-            meta
-              .flatMap((b) => {
-                if (b.gap !== undefined) {
-                  const { gap, fill = 0, top = 0 } = b
-                  return [Decoration.widget(b.pos, () => pageGap(gap, fill, top), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}-${top}` })]
-                }
-                const node = state.doc.nodeAt(b.pos)
-                if (!node) return []
-                if (b.first) return [Decoration.node(b.pos, b.pos + node.nodeSize, { class: 'tp-first', style: `--tp-mt:${b.margin}px` })]
-                const attrs = { class: b.nested ? 'pb-in' : 'pb', style: `--pb:${b.margin}px${b.extra ? `;--pb-extra:${b.extra}px` : ''}` }
-                const out = [Decoration.node(b.pos, b.pos + node.nodeSize, attrs)]
-                // a run-in head (\paragraph) floats beside the paragraph after it: both move down together
-                const end = b.pos + node.nodeSize
-                if (node.type.name === 'heading' && /^(sub)?paragraph$/.test(node.attrs.cmd ?? '')) {
-                  const nx = state.doc.nodeAt(end)
-                  if (nx?.type.name === 'paragraph') out.push(Decoration.node(end, end + nx.nodeSize, attrs))
-                }
-                return out
-              }),
-          )
+          const decos: Decoration[] = []
+          for (const b of meta.breaks) {
+            if (b.gap !== undefined && b.piece) {
+              // the line starts inside an inline formula broken across lines: its node view puts the gap before that part
+              const { gap, fill = 0, top = 0, piece, skip = 0 } = b
+              const node = state.doc.nodeAt(b.pos)
+              if (!node) continue
+              decos.push(Decoration.node(b.pos, b.pos + node.nodeSize, {}, { pageGap: { piece, key: `${gap}-${fill}-${top}-${skip}`, build: () => pageGap(gap, fill, top, skip) } }))
+              continue
+            }
+            if (b.gap !== undefined) {
+              const { gap, fill = 0, top = 0, skip = 0 } = b
+              decos.push(Decoration.widget(b.pos, () => pageGap(gap, fill, top, skip), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}-${top}-${skip}` }))
+              continue
+            }
+            const node = state.doc.nodeAt(b.pos)
+            if (!node) continue
+            // a title page's first block carries its own space above it (--tp-mt)
+            if (b.tpFirst) {
+              decos.push(Decoration.node(b.pos, b.pos + node.nodeSize, { class: 'tp-first', style: `--tp-mt:${b.margin}px` }))
+              continue
+            }
+            // in print, a page of floats before this block is a sheet of its own: an empty block breaks to it
+            for (let s = 0; s < (b.skip ?? 0); s++) decos.push(Decoration.widget(b.pos, fpSkip, { side: -1, ignoreSelection: true, key: `fpskip-${s}` }))
+            const style = `--pb:${b.margin}px` + (b.ptop !== undefined ? `; --pbt:${b.ptop}px` : '') + (b.extra ? `; --pb-extra:${b.extra}px` : '')
+            const attrs = { class: b.first ? 'pb0' : b.nested ? 'pb-in' : 'pb', style }
+            decos.push(Decoration.node(b.pos, b.pos + node.nodeSize, attrs))
+            // a run-in head (\paragraph) floats beside the paragraph after it: both move down together
+            if (node.type.name === 'heading' && /^(sub)?paragraph$/.test(node.attrs.cmd ?? '')) {
+              const end = b.pos + node.nodeSize
+              const nx = state.doc.nodeAt(end)
+              if (nx?.type.name === 'paragraph') decos.push(Decoration.node(end, end + nx.nodeSize, attrs))
+            }
+          }
+          for (const m of meta.marks) {
+            const node = state.doc.nodeAt(m.pos)
+            if (!node) continue
+            decos.push(Decoration.node(m.pos, m.pos + node.nodeSize, m.here ? { class: 'fl-here' } : { class: 'fl-abs', style: `--fl-y:${m.y}px` }))
+          }
+          return DecorationSet.create(state.doc, decos)
+
         }
         return set.map(tr.mapping, tr.doc)
       },

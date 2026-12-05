@@ -477,6 +477,14 @@ math-field::part(content) { padding: 0; }
 math-field::part(container) { min-height: 0; padding: 0; }
 .math-inline { display: inline-block; vertical-align: baseline; padding: 0; margin: -0.1em 0; /* like TeX, small sub/superscripts do not spread the lines */ }
 .math-inline math-field { display: inline-block; vertical-align: baseline; min-width: 0.6em; }
+/* an inline formula broken across lines (texbreak.ts): copies of its parts, the math field invisible until it is edited */
+.math-inline.tex-split:not(.editing) { display: inline; margin: 0; }
+.math-inline.tex-split:not(.editing) > math-field { position: absolute; opacity: 0; pointer-events: none; }
+.math-inline:not(.tex-split) > .ml-piece, .math-inline:not(.tex-split) > .math-br, .math-inline.editing > .ml-piece, .math-inline.editing > .math-br { display: none; }
+.ml-piece { display: inline-block; vertical-align: baseline; margin: -0.1em 0; white-space: nowrap; cursor: text; }
+.ml-piece-in { display: inline-block; vertical-align: baseline; border: 0; padding: 0; background: transparent; color: inherit; font-size: 1em; outline: none; }
+.ml-piece-in::part(container) { min-height: 0; padding: 0; }
+.ml-piece-in::part(content) { padding: 0; }
 .math-inline:hover { background: rgba(47, 91, 211, 0.06); }
 .math-inline.editing, .math-display.editing { background: rgba(47, 91, 211, 0.08); box-shadow: 0 0 0 1px rgba(47, 91, 211, 0.35); }
 .math-inline.selected, .math-display.selected { box-shadow: 0 0 0 2px var(--accent); }
@@ -534,16 +542,31 @@ math-field::part(container) { min-height: 0; padding: 0; }
 .figure-tools button:hover { background: var(--hover); }
 .figure-tools button.active { background: var(--accent-soft); color: var(--accent); }
 .size-label { font-size: 12px; color: var(--muted); padding: 0 6px; min-width: 40px; text-align: center; }
-.figure figcaption { display: flex; align-items: baseline; justify-content: center; gap: 0.35em; margin-top: 0.5em; width: 100%; max-width: 100%; }
-.figure figcaption input {
-  font: inherit; border: 0; outline: none; background: transparent; text-align: center; padding: 0; color: #000;
-  width: auto; max-width: 100%;
-}
-.figure.has-caption { counter-increment: fig; }
-.figure.has-caption .cap-label::before { content: 'Figure ' counter(fig) ':'; white-space: nowrap; }
-.figure:not(.has-caption) figcaption { opacity: 0; transition: opacity 0.12s; }
+/* the caption (\@makecaption): \abovecaptionskip (10pt) from the image to the top of the first line's
+   baselineskip, i.e. the first baseline 10pt + \baselineskip below the image (a line box's baseline is
+   lh/2 + 0.4185em from its top under Latin Modern's metrics); centred on one line, else justified */
+.figure figcaption { display: block; width: 100%; max-width: 100%; margin-top: calc(10 * var(--tpt) + 0.5lh - 0.4185em); text-indent: 0; }
+.figure .fig-caption { text-align: justify; text-indent: 0; cursor: text; }
+.figure .fig-caption.one-line { text-align: center; }
+.figure .fig-caption.tex-par { white-space: nowrap; }
+.figure .cap-input { display: none; width: 100%; font: inherit; border: 0; outline: none; background: transparent; text-align: center; padding: 0; color: #000; }
+.figure.editing .cap-input { display: block; }
+.figure.editing .fig-caption { display: none; }
+/* no caption: the input floats below the image, taking no space (LaTeX sets nothing there) */
+.figure:not(.has-caption) figcaption { position: absolute; top: 100%; left: 0; right: 0; margin-top: 4px; opacity: 0; transition: opacity 0.12s; z-index: 2; }
+.figure:not(.has-caption) .cap-input { display: block; }
 .figure:hover figcaption, .figure.selected figcaption, .figure figcaption:focus-within { opacity: 1; }
-.figure figcaption input::placeholder { color: #a4abbb; font-family: var(--ui); font-size: 0.85em; }
+.figure .cap-input::placeholder { color: #a4abbb; font-family: var(--ui); font-size: 0.85em; }
+
+/* floats (pages.ts, floats.ts): measured out of the text; set at the top or bottom of a page or on a page of
+   floats at --fl-y, or in the text (h) with \intextsep above and below */
+.figure { position: relative; }
+.ProseMirror > .figure.is-float { margin: 0; }
+#pages.measuring .ProseMirror > :is(.figure.is-float, .tableWrapper[data-float]) { position: absolute !important; left: var(--margin-l, var(--margin)); right: var(--margin-r, var(--margin)); }
+#pages:not(.measuring) .ProseMirror > .fl-abs { position: absolute !important; left: var(--margin-l, var(--margin)); right: var(--margin-r, var(--margin)); top: var(--fl-y); margin: 0 !important; padding: 0 !important; }
+#pages:not(.measuring) .ProseMirror > .figure.fl-here { margin: calc(var(--intextsep, 12) * var(--tpt)) 0; }
+#pages:not(.measuring) .ProseMirror > .pb0.pb0 { margin-top: var(--pb) !important; }
+.fp-skip, .pgap > .pgap-skip { display: none; }
 
 .ProseMirror-selectednode { outline: none; }
 .ProseMirror-gapcursor:after { border-top-color: var(--accent); }
@@ -843,14 +866,17 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
   .ProseMirror .page-break::after, .ProseMirror .is-empty::before { display: none; }
   #editor .ProseMirror { caret-color: transparent; }
   /* margins straddling a page break get truncated when printing: force the break instead */
-  #pages:not(.measuring) .ProseMirror > .pb { break-before: page; margin-top: calc(var(--margin) + var(--pb-extra, 0px)) !important; }
+  #pages:not(.measuring) .ProseMirror > .pb { break-before: page; margin-top: calc(var(--pbt, var(--margin)) + var(--pb-extra, 0px)) !important; }
   .ProseMirror > * { break-inside: avoid; }
   .ProseMirror > p:has(.pgap) { break-inside: auto; orphans: 1; widows: 1; }
   /* an environment or a list split between pages (pages.ts: splitContainer) */
-  #pages:not(.measuring) .ProseMirror .pb-in { break-before: page; margin-top: var(--margin) !important; }
+  #pages:not(.measuring) .ProseMirror .pb-in { break-before: page; margin-top: var(--pbt, var(--margin)) !important; }
   .ProseMirror > :has(.pgap, .pb-in), .ProseMirror > * :has(.pgap, .pb-in) { break-inside: auto; }
   .ProseMirror > * p:has(.pgap) { break-inside: auto; orphans: 1; widows: 1; }
-  .pgap > span + span { height: var(--print-h) !important; }
+  .pgap > span:last-child { height: var(--print-h) !important; }
+  /* pages of floats between the text of two pages: a sheet each */
+  .fp-skip { display: block; break-before: page; height: 1px; }
+  .pgap > .pgap-skip { display: inline-block; height: var(--page-h); }
 }
 
 /* TeX's ligatures (ff fi fl ffi ffl, quotes, dashes) in text, none in typewriter; no discretionary ones */

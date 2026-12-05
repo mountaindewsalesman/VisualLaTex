@@ -18,6 +18,8 @@ interface Style {
   color?: string
   size?: string
   tcase?: 'upper' | 'lower' | 'sc'
+  /** the label of a description item (\item[label]) */
+  dlabel?: boolean
 }
 
 const HEADING_LEVEL: Record<string, number> = {
@@ -223,6 +225,7 @@ function stylesToMarks(st: Style): JSONContent['marks'] {
   if (st.code) marks.push({ type: 'code' })
   if (st.link) marks.push({ type: 'link', attrs: { href: st.link } })
   if (st.tcase) marks.push({ type: 'textCase', attrs: { case: st.tcase } })
+  if (st.dlabel) marks.push({ type: 'descLabel' })
   if (st.color || st.size) marks.push({ type: 'textStyle', attrs: { color: st.color ?? null, fontSize: st.size ?? null } })
   return marks.length ? marks : undefined
 }
@@ -664,9 +667,12 @@ class Parser {
         if (name === 'includegraphics') {
           const opt = readOpt()
           const raw = readArg().trim()
-          const w = /width\s*=\s*([\d.]*)\s*\\(linewidth|textwidth|columnwidth)/.exec(opt ?? '')
+          // width=<fraction>\linewidth is the figure's width attribute (resizable); other sizes (height=,
+          // scale=, lengths, the natural size) are kept as graphicx's options
+          const o = (opt ?? '').trim()
+          const w = /^width\s*=\s*([\d.]*)\s*\\(linewidth|textwidth|columnwidth)\s*$/.exec(o)
           const file = resolveImage(raw) ?? raw
-          const fig: JSONContent = { type: 'figure', attrs: { file, name: file.split('/').pop(), width: w ? Math.min(1, parseFloat(w[1] || '1')) : 0.6 } }
+          const fig: JSONContent = { type: 'figure', attrs: { file, name: file.split('/').pop(), width: w ? Math.min(1, parseFloat(w[1] || '1')) : 0.6, opts: w ? null : o } }
           if (inlineOnly) this.text(`[${raw}]`, st)
           else this.pushBlock(fig)
           continue
@@ -690,6 +696,9 @@ class Parser {
         switch (name) {
           case 'textsc':
             style({ tcase: 'sc' })
+            continue
+          case 'desclabel': // internal: the label of \item[label] in a description
+            style({ dlabel: true })
             continue
           case 'MakeUppercase':
           case 'MakeTextUppercase':
@@ -841,11 +850,22 @@ class Parser {
         const content = items.map((it) => {
           let txt = it
           const opt = /^\s*\[([^\]]*)\]/.exec(txt)
-          if (opt) txt = `\\textbf{${opt[1]}} ` + txt.slice(opt[0].length)
+          // \item[label]: a description's label is bold, then \labelsep (set by the list, so the space after ] goes);
+          // in itemize and enumerate it replaces the label
+          let lbl: string | undefined
+          if (opt && base === 'description') txt = `\\desclabel{${opt[1]}}` + txt.slice(opt[0].length).replace(/^\s+/, '')
+          else if (opt) {
+            lbl = opt[1]
+            txt = txt.slice(opt[0].length)
+          }
           const blocks = this.subBlocks(txt, st, null)
-          return { type: 'listItem', content: blocks.length ? blocks : [{ type: 'paragraph' }] }
+          return { type: 'listItem', ...(lbl !== undefined ? { attrs: { lbl } } : {}), content: blocks.length ? blocks : [{ type: 'paragraph' }] }
         })
-        if (content.length) this.pushBlock({ type: base === 'enumerate' ? 'orderedList' : 'bulletList', content })
+        // a list begun in a paragraph (no blank line before \\begin) is in horizontal mode: \\@trivlist adds \\partopsep only
+        // when the list starts in vertical mode
+        const hm = this.inlineBuf.some((n) => n.type !== 'text' || !!n.text!.trim())
+        const attrs = { ...(base === 'description' ? { desc: true } : {}), ...(hm ? { hm: true } : {}) }
+        if (content.length) this.pushBlock({ type: base === 'enumerate' ? 'orderedList' : 'bulletList', ...(Object.keys(attrs).length ? { attrs } : {}), content })
         return
       }
       case 'center':
@@ -871,8 +891,10 @@ class Parser {
       case 'quote':
       case 'quotation':
       case 'verse': {
+        const hm = this.inlineBuf.some((n) => n.type !== 'text' || !!n.text!.trim())
         const blocks = this.subBlocks(body, st, null)
-        this.pushBlock({ type: 'blockquote', content: blocks.length ? blocks : [{ type: 'paragraph' }] })
+        const attrs = { ...(base !== 'quote' ? { kind: base } : {}), ...(hm ? { hm: true } : {}) }
+        this.pushBlock({ type: 'blockquote', ...(Object.keys(attrs).length ? { attrs } : {}), content: blocks.length ? blocks : [{ type: 'paragraph' }] })
         return
       }
       case 'verbatim':
@@ -902,7 +924,7 @@ class Parser {
           const blocks = this.subBlocks(inner, st, centered ? 'center' : 'left')
           const tbl = blocks.find((x) => x.type === 'table')
           if (tbl) {
-            tbl.attrs = { ...tbl.attrs, float: true, ...(tCap ? { caption: tCap.replace(/\\([&%$#_{}])/g, '$1') } : {}), ...(tLabel ? { label: tLabel } : {}) }
+            tbl.attrs = { ...tbl.attrs, float: true, fps: /^\s*\[([^\]]*)\]/.exec(body)?.[1].trim() ?? '', ...(tCap ? { caption: tCap.replace(/\\([&%$#_{}])/g, '$1') } : {}), ...(tLabel ? { label: tLabel } : {}) }
             this.flush()
             this.blocks.push(tbl)
             return
@@ -923,6 +945,8 @@ class Parser {
         const fig = blocks.find((b) => b.type === 'figure')
         if (fig && caption) fig.attrs = { ...fig.attrs, caption: caption.replace(/\\([&%$#_{}])/g, '$1') }
         if (fig && figLabel) fig.attrs = { ...fig.attrs, label: figLabel }
+        // the placement specifier ('' when none: the class's default, tbp)
+        if (fig && base === 'figure') fig.attrs = { ...fig.attrs, float: /^\s*\[([^\]]*)\]/.exec(body)?.[1].trim() ?? '' }
         this.flush()
         // drop the paragraph produced by \caption when it was attached to a figure
         this.blocks.push(...(fig ? blocks.filter((b) => b.type !== 'paragraph') : blocks))

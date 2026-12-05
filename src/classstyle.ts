@@ -1,6 +1,7 @@
 import { theoremCounterCss } from './envs'
 import { parseLength } from './vspace'
 import { PX, STD_SIZE, TOPSEP, above, below, planAbstract, planHeading, planHeadingAfterHeading, planChapter, planRunIn, planTitle } from './sectioning'
+import { listCss } from './lists'
 
 /*
  * How the document class and heading packages style titles and headings, so
@@ -261,6 +262,9 @@ export function bodyCss(preamble: string): string {
   const indent = lengthSetting(src, 'parindent') ?? (parskipPkg ? '0pt' : amsClass ? '12pt' : size >= 12 ? '1.5em' : size === 11 ? '17pt' : '15pt')
   const skip = lengthSetting(src, 'parskip') ?? (parskipPkg ? '0.5\\baselineskip' : '0pt')
   const ams = /^ams(art|proc|book)$/.test(cls?.[2]?.trim() ?? '')
+  // \parskip in pt (\baselineskip: 12/13/14pt in amsart, 12/13.6/14.5pt in the standard classes)
+  const blPt = ams ? (size >= 12 ? 14 : size === 11 ? 13 : 12) : size >= 12 ? 14.5 : size === 11 ? 13.6 : 12
+  const skipPt = skip.includes('baselineskip') ? (parseLength(skip, 1).px / 1.2) * blPt : parseLength(skip, fontPx).px / (96 / 72.27)
   // \\baselineskip: 12/13.6/14.5pt in the standard classes, 12/13/14pt in amsart
   const lh = ams ? (size >= 12 ? 14 / 12 : size === 11 ? 13 / 10.95 : 1.2) : size >= 12 ? 14.5 / 12 : size === 11 ? 13.6 / 10.95 : 1.2
   // amsthm unboxes a theorem head into the paragraph: its spaces and \\thm@headsep (5pt plus1pt minus1pt) stretch
@@ -282,9 +286,8 @@ export function bodyCss(preamble: string): string {
     `${S} :is(${amsClass ? '' : 'h1, h2, h3, '}.doc-title) + p, ${S} p[data-cont], ${S} li p, ${S} p[style*="center"], ${S} p[style*="right"], ${S} .env-body > p:first-child, ${S} p:has(> .raw-thm:first-child), ${S} p:has(> img.ProseMirror-separator:first-child + .raw-thm) { text-indent: 0; }`,
     `${S} .math-display { margin: ${ams ? '0.45em' : '0.6em'} 0; padding-top: 0; padding-bottom: 0; }`,
     `${S} .math-display.short-above { margin-top: ${ams ? '-0.25em' : '-0.24em'}; }`,
-    `${S} ul, ${S} ol { padding-left: ${ams ? '3.1em' : '2.5em'}; margin: ${ams ? '0.4em 0' : '0.6em 0'}; }`,
-    `${S} li > p { margin: 0; }`,
-    `${S} li + li { margin-top: ${ams ? '0' : '0.55em'}; }`,
+    // itemize / enumerate / description: margins, labels and skips of the class (lists.ts)
+    ...listCss(S, ams, size, { nat: skipPt, plus: parskipPkg ? 2 : 0, pkg: parskipPkg }),
   ]
   const std = /^(article|report|book|extarticle|extreport)$/.test(cls?.[2]?.trim() ?? '')
   // \footnotesize and its baselineskip (8/9.5, 9/11, 10/12 pt)
@@ -412,11 +415,6 @@ function standardClassCss(S: string, size: number, fontPx: number, chapters: boo
     `${S} .env-block[data-env="abstract"] > .env-body > :first-child { margin-top: 0; }`,
     // quote / quotation: list margins of 2.5em, no editor border
     `${S} .env-block:is([data-env="quote"], [data-env="quotation"]) { border: 0; padding: 0 ${px(2.5)}; margin: ${px(T.listTop)} 0 ${px(T.listBottom)}; }`,
-    // lists: \topsep, \itemsep + \parsep of the class (calibrated)
-    `${S} ul, ${S} ol { margin: ${px(T.listTop)} 0 ${px(T.listBottom)}; padding-left: ${px(2.5)}; }`,
-    `${S} li + li { margin-top: ${px(T.item)}; }`,
-    `${S} li li + li { margin-top: ${px(T.item * 0.5)}; }`,
-    `${S} li ul, ${S} li ol { margin: ${px(T.item * 0.5)} 0 0; padding-left: ${px(2.2)}; }`,
     `${S} .env-block:is([data-env="quote"], [data-env="quotation"], [data-env="abstract"]) > .env-head .env-name { display: none; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-name { display: inline; }`,
     `${S} .env-block[data-env="quote"] > .env-body > p { text-indent: 0; }`,
@@ -454,7 +452,7 @@ function standardClassCss(S: string, size: number, fontPx: number, chapters: boo
       return [
         `${S} > ${sel}:first-child { margin-top: -${t} !important; }`,
         `#pages:not(.measuring) .ProseMirror > ${sel}.pb { margin-top: calc(var(--pb) - ${t}) !important; }`,
-        `@media print { #pages:not(.measuring) .ProseMirror > ${sel}.pb { margin-top: calc(var(--margin) - ${t}) !important; } }`,
+        `@media print { #pages:not(.measuring) .ProseMirror > ${sel}.pb { margin-top: calc(var(--pbt, var(--margin)) - ${t}) !important; } }`,
       ]
     }),
   ]
@@ -486,6 +484,7 @@ function chapterCss(S: string, Z: (typeof STD_SIZE)[10], P: Record<'section' | '
     // a section right after a chapter head: no beforeskip, the head's \vskip 40pt and the section's \baselineskip
     `${S} h1[data-cmd="chapter"] + h1:not([data-cmd]) { margin-top: ${f(C.after.section)}; }`,
     `${S} h1[data-cmd="chapter"] + h2:not([data-cmd]) { margin-top: ${f(C.after.subsection)}; }`,
+
   ]
 }
 

@@ -82,6 +82,7 @@ class LTableView {
     set('data-place', a.place ?? 'center')
     set('data-end', a.end ?? '')
     set('data-float', a.float ? '' : null)
+    set('data-fps', a.float ? (a.fps ?? 'h') : null)
     set('data-label', a.label || null)
     set('data-caption', a.caption || null)
     if (a.caption) {
@@ -122,6 +123,8 @@ export const LTable = Table.extend({
       end: { default: 'h', parseHTML: (el: HTMLElement) => wrapperOf(el).getAttribute('data-end') ?? '', renderHTML: () => ({}) },
       place: { default: 'center', parseHTML: (el: HTMLElement) => wrapperOf(el).getAttribute('data-place') ?? 'center', renderHTML: () => ({}) },
       float: { default: false, parseHTML: (el: HTMLElement) => wrapperOf(el).hasAttribute('data-float'), renderHTML: () => ({}) },
+      /** a table float's placement specifier as written ('' none, the default tbp); null: [h] (made here) */
+      fps: { default: null, parseHTML: (el: HTMLElement) => wrapperOf(el).getAttribute('data-fps'), renderHTML: () => ({}) },
       caption: { default: null, parseHTML: (el: HTMLElement) => wrapperOf(el).getAttribute('data-caption'), renderHTML: () => ({}) },
       label: { default: null, parseHTML: (el: HTMLElement) => wrapperOf(el).getAttribute('data-label'), renderHTML: () => ({}) },
     }
@@ -132,7 +135,10 @@ export const LTable = Table.extend({
   renderHTML({ node }) {
     const a = node.attrs
     const wrap: Record<string, string> = { class: 'tableWrapper', 'data-place': a.place ?? 'center', 'data-end': a.end ?? '' }
-    if (a.float) wrap['data-float'] = ''
+    if (a.float) {
+      wrap['data-float'] = ''
+      wrap['data-fps'] = a.fps ?? 'h'
+    }
     if (a.label) wrap['data-label'] = a.label
     const out: [string, ...any[]] = ['div', wrap, ['table', ['tbody', 0]]]
     if (a.caption) {

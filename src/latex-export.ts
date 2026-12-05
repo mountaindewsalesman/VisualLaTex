@@ -251,15 +251,32 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
     }
     case 'bulletList':
     case 'orderedList': {
-      const env = n.type === 'bulletList' ? 'itemize' : 'enumerate'
+      const desc = n.type === 'bulletList' && !!n.attrs?.desc
+      const env = n.type === 'orderedList' ? 'enumerate' : desc ? 'description' : 'itemize'
       const items = (n.content ?? []).map((li) => {
-        const parts = (li.content ?? []).map((c) => block(c, ctx, settings))
-        return `\\item ${parts.join('\n\n')}`
+        const kids = [...(li.content ?? [])]
+        let head = li.attrs?.lbl !== undefined && li.attrs?.lbl !== null && !desc ? `\\item[${li.attrs.lbl}] ` : '\\item '
+        // a description's label (the descLabel run at the start of the item) is \item's optional argument
+        const first = kids[0]
+        if (desc && first?.type === 'paragraph') {
+          const nodes = first.content ?? []
+          let k = 0
+          while (k < nodes.length && nodes[k].marks?.some((m) => m.type === 'descLabel')) k++
+          if (k) {
+            const label = inline(nodes.slice(0, k).map((x) => ({ ...x, marks: x.marks?.filter((m) => m.type !== 'descLabel') })), ctx)
+            head = `\\item[${label}] `
+            kids[0] = { ...first, content: nodes.slice(k) }
+          }
+        }
+        const parts = kids.map((c) => block(c, ctx, settings))
+        return head + parts.join('\n\n')
       })
       return `\\begin{${env}}\n${indent(items.join('\n'))}\n\\end{${env}}`
     }
-    case 'blockquote':
-      return `\\begin{quote}\n${indent(blocks(n.content, ctx, settings))}\n\\end{quote}`
+    case 'blockquote': {
+      const env = n.attrs?.kind === 'quotation' || n.attrs?.kind === 'verse' ? String(n.attrs.kind) : 'quote'
+      return `\\begin{${env}}\n${indent(blocks(n.content, ctx, settings))}\n\\end{${env}}`
+    }
     case 'codeBlock': {
       const text = (n.content ?? []).map((t) => t.text ?? '').join('')
       return `\\begin{verbatim}\n${text}\n\\end{verbatim}`
@@ -278,9 +295,15 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       const width = Number(n.attrs?.width ?? 0.6).toFixed(2)
       const align = n.attrs?.align ?? 'center'
       const placement = align === 'left' ? '\\raggedright' : align === 'right' ? '\\raggedleft' : '\\centering'
-      const graphic = `\\includegraphics[width=${width}\\linewidth]{${file}}`
+      const opts = n.attrs?.opts as string | null | undefined
+      const graphic = opts !== null && opts !== undefined ? `\\includegraphics${opts ? `[${opts}]` : ''}{${file}}` : `\\includegraphics[width=${width}\\linewidth]{${file}}`
       const caption = (n.attrs?.caption ?? '').trim()
       const label = n.attrs?.label ? `\n  \\label{${n.attrs.label}}` : ''
+      const fps = n.attrs?.float as string | null | undefined
+      if (fps !== null && fps !== undefined) {
+        // a float: its placement specifier as it was written (none: the class's default)
+        return `\\begin{figure}${fps ? `[${fps}]` : ''}\n  ${placement}\n  ${graphic}${caption ? `\n  \\caption{${escapeText(caption)}}` : ''}${label}\n\\end{figure}`
+      }
       if (caption || label) {
         return `\\begin{figure}[H]\n  ${placement}\n  ${graphic}${caption ? `\n  \\caption{${escapeText(caption)}}` : ''}${label}\n\\end{figure}`
       }
@@ -346,7 +369,7 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       if (n.attrs?.float) {
         const cap = n.attrs?.caption ? `\n\\caption{${String(n.attrs.caption).replace(/([&%$#_])/g, '\\$1')}}` : ''
         const lab = n.attrs?.label ? `\n\\label{${n.attrs.label}}` : ''
-        return `\\begin{table}[h]\n${place === 'center' ? '\\centering\n' : ''}${tab}${cap}${lab}\n\\end{table}`
+        return `\\begin{table}${n.attrs?.fps === null || n.attrs?.fps === undefined ? "[h]" : n.attrs.fps ? `[${n.attrs.fps}]` : ""}\n${place === 'center' ? '\\centering\n' : ''}${tab}${cap}${lab}\n\\end{table}`
       }
       if (place === 'center') return `\\begin{center}\n${tab}\n\\end{center}`
       return place === 'left' ? `\\noindent${tab}` : tab
