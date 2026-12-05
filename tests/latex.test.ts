@@ -160,4 +160,17 @@ y &= 2
     expect(tex).toContain('\\caption{Cap}')
     expect(tex).toContain('\\centering')
   })
+
+  it('round-trips doubled rules, a caption above the tabular and nested-brace multicolumn specs', () => {
+    const src = '\\renewcommand{\\arraystretch}{1.5}\n\\begin{document}\n\\begin{table}[h]\n\\centering\n\\caption{On top}\n\\begin{tabular}{|l|c|}\n\\hline\\hline\nA & B \\\\\n\\hline\n\\multicolumn{1}{|p{1cm}|}{x} & y \\\\\n\\hline\\hline\n\\end{tabular}\n\\end{table}\n\\end{document}'
+    const t0 = fromLatex(src).doc.content![0]
+    expect(t0.attrs).toMatchObject({ caption: 'On top', cappos: 'above', end: 'h h', stretch: 1.5 })
+    expect(t0.content![0].attrs).toMatchObject({ rules: 'h h' })
+    expect(t0.content![1].content![0].attrs).toMatchObject({ pw: '1cm' })
+    const tex = toLatex(doc(t0), DEFAULT_SETTINGS).tex
+    expect(tex).toMatch(/\\caption\{On top\}\n\\begin\{tabular\}/)
+    expect(tex).toContain('\\hline\n\\hline\nA & B')
+    expect(tex).toMatch(/\\hline\n\\hline\n\\end\{tabular\}/)
+    expect(tex).toContain('\\multicolumn{1}{|p{1cm}}{x}')
+  })
 })

@@ -271,7 +271,7 @@ export function bodyCss(preamble: string): string {
   const r = [
     // --tex-glue: the class's vertical glue and penalties, for page breaking (pages.ts)
     `#pages { --amsthm: ${amsthm ? 1 : 0}; --tex-glue: ${ams ? 'ams' : 'std'}; --parindent: ${toCss(indent)}; --centersep: ${size >= 12 ? 13 : size === 11 ? 12 : 10}; --intextsep: ${size >= 12 ? 14 : 12}; }`,
-    `${S} :is(td, th) > p { margin: 0; text-indent: 0; min-height: 0; }`,
+    `${S} :is(td, th) > p { margin: var(--xt, 0px) 0 var(--xb, 0px); text-indent: 0; min-height: 0; }`,
     // interword spacing is TeX's glue, set per space by texbreak.ts
     `${S} { line-height: ${lh}; ${lmFont(size === 11 ? 10.95 : size)}; }`,
     `#pages .page-number { ${lmFont(size === 11 ? 10.95 : size)}; }`,

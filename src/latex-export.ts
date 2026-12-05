@@ -357,9 +357,10 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       const tab = `\\begin{tabular}{${spec}}\n${lines.join('\n')}${end ? `\n${end}` : ''}\n\\end{tabular}`
       const place = n.attrs?.place ?? 'center'
       if (n.attrs?.float) {
-        const cap = n.attrs?.caption ? `\n\\caption{${String(n.attrs.caption).replace(/([&%$#_])/g, '\\$1')}}` : ''
+        const cap = n.attrs?.caption != null ? `\\caption{${String(n.attrs.caption).replace(/([&%$#_])/g, '\\$1')}}` : ''
         const lab = n.attrs?.label ? `\n\\label{${n.attrs.label}}` : ''
-        return `\\begin{table}[h]\n${place === 'center' ? '\\centering\n' : ''}${tab}${cap}${lab}\n\\end{table}`
+        const above = n.attrs?.cappos === 'above'
+        return `\\begin{table}[h]\n${place === 'center' ? '\\centering\n' : ''}${above && cap ? `${cap}\n` : ''}${tab}${!above && cap ? `\n${cap}` : ''}${lab}\n\\end{table}`
       }
       if (place === 'center') return `\\begin{center}\n${tab}\n\\end{center}`
       return place === 'left' ? `\\noindent${tab}` : tab

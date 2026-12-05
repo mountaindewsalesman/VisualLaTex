@@ -366,15 +366,17 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 /* The tabular is a box in a line: the baseline is --a below the top of a 1lh line and --b above its bottom (Latin Modern: about
    (lh +- 0.55em) / 2), TeX puts \lineskip (1pt) between a line and a box taller than the baselineskip, a depth of ~0.1em
    below the line above and an ascender (0.694em) above the line below. */
-.ProseMirror .tableWrapper { display: flex; flex-direction: column; align-items: center; }
+.ProseMirror .tableWrapper { display: flex; flex-direction: column; align-items: safe center; /* \arraystretch s and \extrarowheight scale the row's strut: 0.7 s \baselineskip high (+ extra), 0.3 s deep (a negative margin when s < 1) */
+  --xt: calc(0.7 * (var(--stretch, 1) - 1) * 1lh + var(--extra, 0px)); --xb: calc(0.3 * (var(--stretch, 1) - 1) * 1lh); --bl: calc(0.5lh + 0.383em); }
 .ProseMirror .tableWrapper[data-place='left'] { align-items: flex-start; }
 .ProseMirror .tableWrapper[data-place='inline'] { align-items: flex-start; padding-left: var(--parindent, 1.5em); }
-.ProseMirror .tableWrapper:not([data-float]) { padding-block: var(--tpt); margin: calc(0.15em - (1lh - 0.55em) / 2) 0 calc(0.694em - (1lh + 0.55em) / 2); }
+.ProseMirror .tableWrapper:not([data-float]) { padding-block: var(--tpt); margin: calc(0.15em - (1lh - var(--bl))) 0 calc(0.694em - var(--bl)); }
 .ProseMirror .tableWrapper[data-place="center"]:not([data-float]) { padding-block: calc(var(--centersep, 10) * var(--tpt) + var(--tpt)); }
-.ProseMirror .tableWrapper[data-float] { padding-block: calc(var(--intextsep, 12) * var(--tpt)) calc(var(--intextsep, 12) * var(--tpt) + var(--tpt)); margin: calc(0.1em - (1lh - 0.55em) / 2) 0 calc(0.694em - (1lh + 0.55em) / 2); }
-.ProseMirror .tableWrapper[data-float][data-caption] { padding-bottom: calc(var(--intextsep, 12) * var(--tpt)); margin-bottom: 0; }
-.ProseMirror .tableWrapper[data-float][data-caption] + .tableWrapper:not([data-float]) { margin-top: calc(-0.05em - (1lh - 0.55em) / 2); }
-.ProseMirror table { border-collapse: separate; border-spacing: 0; table-layout: auto; width: auto; max-width: 100%; }
+/* a float ends in \vskip\z@skip, so its box has no depth: \intextsep below it, then the next line sits a \baselineskip below the box (12 - 0 - height + height). */
+.ProseMirror .tableWrapper[data-float] { padding-block: calc(var(--intextsep, 12) * var(--tpt)) calc(var(--intextsep, 12) * var(--tpt)); margin: calc(0.1em - (1lh - var(--bl))) 0 calc(1lh - var(--bl)); }
+.ProseMirror .tableWrapper[data-float][data-caption] { padding-bottom: calc(var(--intextsep, 12) * var(--tpt) + 0.194em); margin-bottom: 0; }
+.ProseMirror .tableWrapper[data-float][data-caption] + .tableWrapper:not([data-float]) { margin-top: calc(-0.05em - (1lh - var(--bl))); }
+.ProseMirror table { border-collapse: separate; border-spacing: 0; table-layout: auto; width: auto; flex: none; }
 .ProseMirror td, .ProseMirror th {
   border: 0; box-sizing: content-box; vertical-align: baseline; position: relative; text-align: left; font-weight: inherit; white-space: nowrap;
   padding: var(--pt, 0px) calc(var(--pr, 0px) + 6 * var(--tpt)) var(--pb, 0px) calc(var(--pl, 0px) + 6 * var(--tpt));
@@ -398,12 +400,19 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .ProseMirror tr[data-rules~='mid'] > :is(td, th) { --pt: calc(1.05ex + 0.05em); }
 .ProseMirror tr[data-rules~='mid'] > :is(td, th)::before { top: 0.4ex; height: 0.05em; }
 .ProseMirror .tableWrapper[data-end~='h'] tr:last-child > :is(td, th) { --gb: linear-gradient(#000 0 0) bottom / 100% var(--rw) no-repeat; --pb: var(--rw); }
+.ProseMirror .tableWrapper[data-end='h h'] tr:last-child > :is(td, th) { --pb: calc(7 * var(--rw)); }
+.ProseMirror .tableWrapper[data-end='h h'] tr:last-child > :is(td, th)::after { content: ''; position: absolute; left: -0.5px; right: -0.5px; bottom: calc(6 * var(--rw)); height: var(--rw); background: #000; }
 .ProseMirror .tableWrapper[data-end~='bot'] tr:last-child > :is(td, th) { --pb: calc(1.05ex + 0.08em); }
 .ProseMirror .tableWrapper[data-end~='bot'] tr:last-child > :is(td, th)::after { content: ''; position: absolute; left: -0.5px; right: -0.5px; bottom: 0.65ex; height: 0.08em; background: #000; }
-.ProseMirror td > p, .ProseMirror th > p { margin: 0; text-indent: 0; text-align: inherit; min-height: 0; position: relative; top: calc(0.2lh - 0.275em); }
+.ProseMirror td > p, .ProseMirror th > p { margin: var(--xt, 0px) 0 var(--xb, 0px); text-indent: 0; text-align: inherit; min-height: 0; position: relative; top: calc(0.7lh - var(--bl)); }
 /* a p{} column is as wide as given, not as wide as its text */
 .ProseMirror td[data-pw] > p, .ProseMirror th[data-pw] > p { width: 0; min-width: 100%; }
-.ProseMirror .tab-caption { width: fit-content; max-width: var(--text-w, 100%); text-align: justify; margin-top: calc(11 * var(--tpt) + 0.683em - (1lh + 0.55em) / 2); user-select: none; }
+.ProseMirror .tab-caption .cap-text { outline: none; cursor: text; }
+.ProseMirror .tab-caption { width: fit-content; max-width: var(--text-w, 100%); text-align: justify; margin-top: calc(11 * var(--tpt) + 0.683em - var(--bl)); }
+.ProseMirror .tab-caption .cap-text:focus { background: rgba(47, 91, 211, 0.08); }
+/* a caption above the tabular: \abovecaptionskip (10pt) over it, \belowcaptionskip (0) and a \lineskip (1pt) under it */
+.ProseMirror .tableWrapper[data-cappos='above'] .tab-caption { margin-top: calc(10 * var(--tpt) + 0.694em - var(--bl)); margin-bottom: calc(var(--tpt) + 0.194em - (1lh - var(--bl))); }
+.ProseMirror .tableWrapper[data-float][data-caption][data-cappos='above'] { padding-bottom: calc(var(--intextsep, 12) * var(--tpt)); margin-bottom: calc(1lh - var(--bl)); }
 .ProseMirror .tableWrapper[data-caption] { counter-increment: tab; }
 .ProseMirror .tab-caption::before { content: 'Table ' counter(tab) ': '; }
 .ProseMirror .selectedCell::after { content: ''; position: absolute; inset: 0; background: rgba(47, 91, 211, 0.12); pointer-events: none; }
