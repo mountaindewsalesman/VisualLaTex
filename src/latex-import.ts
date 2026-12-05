@@ -201,6 +201,20 @@ export function parseColSpec(spec: string): ColSpec[] {
   return cols
 }
 
+/** \\multicolumn{n}{spec}{text}; the spec may hold braces (|p{2cm}|) */
+function parseMulticolumn(txt: string): { span: number; spec: string; body: string } | null {
+  const m = /^\\multicolumn\s*\{(\d+)\}\s*\{/.exec(txt)
+  if (!m) return null
+  const s0 = m[0].length - 1
+  const s1 = matchClose(txt, s0)
+  const rest = txt.slice(s1 + 1)
+  const b0 = rest.search(/\{/)
+  if (b0 < 0 || rest.slice(0, b0).trim()) return null
+  const b1 = matchClose(rest, b0)
+  if (rest.slice(b1 + 1).trim()) return null
+  return { span: parseInt(m[1]), spec: txt.slice(s0 + 1, s1), body: rest.slice(b0 + 1, b1) }
+}
+
 /** The rules of a row's lead-in (\hline, \cline, booktabs) and what is left of the row. */
 function leadRules(row: string): { rules: string[]; clines: string[]; rest: string } {
   const rules: string[] = []
@@ -518,6 +532,7 @@ class Parser {
         }
         if (RAW_BLOCK_CMDS.has(name) && !inlineOnly) {
           const { latex } = grabArgs(name === 'newcommand' || name === 'renewcommand' ? 2 : name === 'setcounter' || name === 'setlength' || name === 'addtocounter' || name === 'newtheorem' || name === 'definecolor' ? 3 : 2)
+          noteTabularSettings(latex)
           // group consecutive set-up commands into one block
           const last = this.blocks[this.blocks.length - 1]
           const blankBuf = this.inlineBuf.every((n) => n.type === 'text' && !n.text!.trim())
@@ -917,9 +932,12 @@ class Parser {
         if (base === 'table' && /\\begin\{(tabular|tabularx|array)\}/.test(body) && !/\\includegraphics|\\begin\{subfigure\}|\\subfloat|\\begin\{longtable\}/.test(body)) {
           let inner = body.replace(/^\s*\[[^\]]*\]/, '')
           const tLabel = /\\label\{([^}]*)\}/.exec(inner)?.[1]
-          let tCap = ''
+          let tCap: string | null = null
+          let capPos = 'below'
           const tc = /\\caption(?:\[[^\]]*\])?\{/.exec(inner)
           if (tc) {
+            const tabAt = inner.search(/\\begin\{(tabular|tabularx|array)\}/)
+            capPos = tabAt >= 0 && tc.index < tabAt ? 'above' : 'below'
             const cs = tc.index + tc[0].length - 1
             const ce = matchClose(inner, cs)
             tCap = inner.slice(cs + 1, ce).replace(/\\label\{[^}]*\}/g, '').trim()
@@ -930,7 +948,7 @@ class Parser {
           const blocks = this.subBlocks(inner, st, centered ? 'center' : 'left')
           const tbl = blocks.find((x) => x.type === 'table')
           if (tbl) {
-            tbl.attrs = { ...tbl.attrs, float: true, fps: /^\s*\[([^\]]*)\]/.exec(body)?.[1].trim() ?? '', ...(tCap ? { caption: tCap.replace(/\\([&%$#_{}])/g, '$1') } : {}), ...(tLabel ? { label: tLabel } : {}) }
+            tbl.attrs = { ...tbl.attrs, float: true, fps: /^\s*\[([^\]]*)\]/.exec(body)?.[1].trim() ?? '', ...(tCap !== null ? { caption: tCap.replace(/\\([&%$#_{}])/g, '$1'), cappos: capPos } : {}), ...(tLabel ? { label: tLabel } : {}) }
             this.flush()
             this.blocks.push(tbl)
             return
@@ -991,13 +1009,13 @@ class Parser {
           let pendingBl = false
           const cells = row.cells.map((cell) => {
             let txt = cell.trim()
-            const mc = /^\\multicolumn\{(\d+)\}\{([^}]*)\}\{([\s\S]*)\}$/.exec(txt)
+            const mc = parseMulticolumn(txt)
             let colspan = 1
             let cs: ColSpec | undefined = spec[col]
             if (mc) {
-              colspan = parseInt(mc[1])
-              txt = mc[3]
-              cs = parseColSpec(mc[2])[0] ?? cs
+              colspan = mc.span
+              txt = mc.body
+              cs = parseColSpec(mc.spec)[0] ?? cs
             }
             const first = col
             const bl0 = pendingBl
@@ -1032,7 +1050,7 @@ class Parser {
           return { type: 'tableRow', attrs: { rules }, content: cells }
         })
         const place = this.align === 'center' ? 'center' : this.align === 'left' || this.align === 'right' ? 'left' : 'inline'
-        this.pushBlock({ type: 'table', attrs: { place, end: end.join(' ') }, content })
+        this.pushBlock({ type: 'table', attrs: { place, end: end.join(' '), ...(tabStretch !== 1 ? { stretch: tabStretch } : {}), ...(tabExtra ? { extra: tabExtra } : {}) }, content })
         return
       }
       default: {
@@ -1056,6 +1074,15 @@ type Resolver = (name: string) => string | null
 
 let resolveImage: Resolver = () => null
 /** text-mode macros from the preamble (\newcommand…): kept verbatim when used */
+/** \\arraystretch and \\extrarowheight as last set (they apply to the tabulars that follow) */
+let tabStretch = 1
+let tabExtra: string | null = null
+function noteTabularSettings(src: string) {
+  for (const m of src.matchAll(/\\renewcommand\s*\{?\\arraystretch\}?\s*\{([\d.]+)\}|\\setlength\s*\{?\\extrarowheight\}?\s*\{([^}]*)\}/g)) {
+    if (m[1]) tabStretch = parseFloat(m[1]) || 1
+    else tabExtra = m[2].trim() === '0pt' ? null : m[2].trim()
+  }
+}
 let macroNames = new Set<string>()
 let theoremCmds = new Set<string>()
 let amsthm = false
@@ -1135,6 +1162,9 @@ export function fromLatex(source: string, opts: ImportOptions = {}): ImportResul
   const body = begin >= 0 ? src.slice(begin + '\\begin{document}'.length, end >= 0 ? end : undefined) : src
 
   macroNames = new Set()
+  tabStretch = 1
+  tabExtra = null
+  noteTabularSettings(`${opts.mainPreamble ?? ''}\n${head}`)
   macroArity = new Map()
   theoremCmds = new Set(Object.keys(parseTheorems(`${opts.mainPreamble ?? ''}\n${head}`)))
   amsDate = /\\documentclass\s*(\[[^\]]*\])?\s*\{ams(art|proc)\}/.test(`${opts.mainPreamble ?? ''}\n${head}`)

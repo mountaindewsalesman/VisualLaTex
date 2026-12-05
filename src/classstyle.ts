@@ -282,7 +282,7 @@ export function bodyCss(preamble: string): string {
     `#pages { --tex-display: ${[...dsk, B].map((x) => Math.round(x * 1000) / 1000).join(' ')}; --tex-leqno: ${leqno ? 1 : 0}; }`,
     // --tex-glue: the class's vertical glue and penalties, for page breaking (pages.ts)
     `#pages { --amsthm: ${amsthm ? 1 : 0}; --tex-glue: ${ams ? 'ams' : 'std'}; --parindent: ${toCss(indent)}; --centersep: ${size >= 12 ? 13 : size === 11 ? 12 : 10}; --intextsep: ${size >= 12 ? 14 : 12}; }`,
-    `${S} :is(td, th) > p { margin: 0; text-indent: 0; min-height: 0; }`,
+    `${S} :is(td, th) > p { margin: var(--xt, 0px) 0 var(--xb, 0px); text-indent: 0; min-height: 0; }`,
     // interword spacing is TeX's glue, set per space by texbreak.ts
     `${S} { line-height: ${lh}; ${lmFont(size === 11 ? 10.95 : size)}; }`,
     `#pages .page-number { ${lmFont(size === 11 ? 10.95 : size)}; }`,
@@ -311,8 +311,7 @@ export function bodyCss(preamble: string): string {
   if (ams) r.push(`#pages .footnotes .fn { text-indent: 0; } #pages .footnotes .fn sup { margin: 0 0 0 ${((12 * 96) / 72.27).toFixed(3)}px; }`)
   const chapterClass = /^(report|book|extreport)$/.test(cls?.[2]?.trim() ?? '')
   // report and book set \maketitle on a page of its own (\if@titlepage); article does with the titlepage option
-  const opts = cls?.[1] ?? ''
-  const titlepage = chapterClass ? !/\bnotitlepage\b/.test(opts) : /\btitlepage\b/.test(opts)
+  const titlepage = chapterClass ? !opts.includes('notitlepage') : opts.includes('titlepage')
   if (std) r.push(...standardClassCss(S, size, fontPx, chapterClass, titlepage))
   if (ams) {
     // amsart's \\maketitle: title on a 42pt \\topskip, authors 30pt below in \\footnotesize, then the
