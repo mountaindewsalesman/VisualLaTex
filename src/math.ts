@@ -318,6 +318,7 @@ function makeMathView(display: boolean) {
     let numBtn: HTMLButtonElement | null = null
     if (display) {
       dom.classList.toggle('numbered', !!node.attrs.numbered)
+      if (node.attrs.env) dom.dataset.env = node.attrs.env
       numBtn = document.createElement('button')
       numBtn.className = 'eq-num-toggle'
       numBtn.title = 'Toggle equation number'
@@ -535,7 +536,11 @@ function makeMathView(display: boolean) {
         if (n.type !== current.type) return false
         current = n
         if (mf.getValue() !== n.attrs.latex) mf.setValue(n.attrs.latex, { silenceNotifications: true })
-        if (display) dom.classList.toggle('numbered', !!n.attrs.numbered)
+        if (display) {
+          dom.classList.toggle('numbered', !!n.attrs.numbered)
+          if (n.attrs.env) dom.dataset.env = n.attrs.env
+          else delete dom.dataset.env
+        }
         return true
       },
       selectNode() {
@@ -612,7 +617,8 @@ export const MathDisplay = Node.create({
   // handle on the left makes it draggable on demand.
   draggable: false,
   addAttributes() {
-    return { latex: { default: '' }, numbered: { default: false }, label: { default: null } }
+    // env: the amsmath environment it came from (align, gather, multline...), null for \\[ \\] and equation
+    return { latex: { default: '' }, numbered: { default: false }, label: { default: null }, env: { default: null } }
   },
   parseHTML() {
     return [
@@ -621,6 +627,7 @@ export const MathDisplay = Node.create({
         getAttrs: (el) => ({
           latex: (el as HTMLElement).getAttribute('data-latex') ?? '',
           numbered: (el as HTMLElement).hasAttribute('data-numbered'),
+          env: (el as HTMLElement).getAttribute('data-env') || null,
         }),
       },
     ]
@@ -632,6 +639,7 @@ export const MathDisplay = Node.create({
         'data-math-display': '',
         'data-latex': node.attrs.latex,
         ...(node.attrs.numbered ? { 'data-numbered': '' } : {}),
+        ...(node.attrs.env ? { 'data-env': node.attrs.env } : {}),
       }),
       `\\[${node.attrs.latex}\\]`,
     ]

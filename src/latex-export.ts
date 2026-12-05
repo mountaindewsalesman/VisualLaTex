@@ -241,6 +241,13 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
     case 'mathDisplay': {
       const tex = cleanMath(n.attrs?.latex ?? '')
       const label = n.attrs?.label ? `\\label{${n.attrs.label}}` : ''
+      const env = n.attrs?.env as string | null | undefined
+      if (env) {
+        // align, gather, multline...: written back as the environment, without the aligned/gathered the editor draws it with
+        const inner = tex.replace(/^\s*\\begin\{(aligned|gathered)\}([\s\S]*)\\end\{\1\}\s*$/, '$2').trim()
+        const name = `${env}${n.attrs?.numbered ? '' : '*'}`
+        return `\\begin{${name}}${label}\n  ${inner}\n\\end{${name}}`
+      }
       if (n.attrs?.numbered) return `\\begin{equation}${label}\n  ${tex}\n\\end{equation}`
       if (label) return `\\begin{equation*}${label}\n  ${tex}\n\\end{equation*}`
       return `\\[\n  ${tex}\n\\]`

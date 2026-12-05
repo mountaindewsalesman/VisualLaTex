@@ -3,6 +3,7 @@ import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { texJustify } from './texbreak'
+import { layoutDisplays } from './display'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -566,7 +567,7 @@ export function createPagination(opts: {
 
     const counter = { n: 0 }
     opts.container.classList.add('measuring')
-    markShortDisplays(opts.container)
+    if (!layoutDisplays(opts.container)) markShortDisplays(opts.container)
     const items: Item[] = []
     view.state.doc.forEach((node, offset) => {
       const el = view.nodeDOM(offset) as HTMLElement | null

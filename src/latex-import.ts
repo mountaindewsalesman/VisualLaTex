@@ -800,8 +800,10 @@ class Parser {
       if (base === 'align' || base === 'eqnarray' || base === 'flalign' || base === 'alignat') tex = `\\begin{aligned}${tex}\\end{aligned}`
       else if (base === 'gather') tex = `\\begin{gathered}${tex}\\end{gathered}`
       else if (base === 'multline') tex = `\\begin{gathered}${tex}\\end{gathered}`
+      // the amsmath alignments are set by TeX's rules for display alignments (display.ts): keep which one it was
+      const multi = ['align', 'gather', 'multline', 'flalign', 'alignat', 'eqnarray'].includes(base) ? { env: base } : {}
       if (inlineOnly) this.inlineBuf.push({ type: 'mathInline', attrs: { latex: tex } })
-      else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex, numbered: !env.endsWith('*') && base !== 'displaymath', ...(label ? { label } : {}) } })
+      else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex, numbered: !env.endsWith('*') && base !== 'displaymath', ...(label ? { label } : {}), ...multi } })
       return
     }
     if (RAW_ENVS.has(env) || RAW_ENVS.has(base)) {
