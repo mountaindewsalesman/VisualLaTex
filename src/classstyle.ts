@@ -265,8 +265,9 @@ export function bodyCss(preamble: string): string {
   // amsthm unboxes a theorem head into the paragraph: its spaces and \\thm@headsep (5pt plus1pt minus1pt) stretch
   const amsthm = amsClass || /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bamsthm\b/.test(src)
   const r = [
-    // the class's vertical glue and penalties, for page breaking (pages.ts)
-    `#pages { --amsthm: ${amsthm ? 1 : 0}; --tex-glue: ${ams ? 'ams' : 'std'}; }`,
+    // --tex-glue: the class's vertical glue and penalties, for page breaking (pages.ts)
+    `#pages { --amsthm: ${amsthm ? 1 : 0}; --tex-glue: ${ams ? 'ams' : 'std'}; --parindent: ${toCss(indent)}; --centersep: ${size >= 12 ? 13 : size === 11 ? 12 : 10}; --intextsep: ${size >= 12 ? 14 : 12}; }`,
+    `${S} :is(td, th) > p { margin: 0; text-indent: 0; min-height: 0; }`,
     // interword spacing is TeX's glue, set per space by texbreak.ts
     `${S} { line-height: ${lh}; ${lmFont(size === 11 ? 10.95 : size)}; }`,
     `#pages .page-number { ${lmFont(size === 11 ? 10.95 : size)}; }`,
@@ -289,6 +290,11 @@ export function bodyCss(preamble: string): string {
   const fn = size >= 12 ? [10, 12] : size === 11 ? [9, 11] : [8, 9.5]
   r.push(`#pages { --fn-size: ${Math.round((fn[0] / bodyPt) * 1000) / 1000}em; --fn-lh: ${Math.round((fn[1] / fn[0]) * 1000) / 1000}; --fn-skip: 0.7em; }`)
   r.push(`#pages .footnotes { ${lmFont(fn[0])}; } #pages .footnotes .fn sup { ${lmFont(fn[0] * 0.7)}; }`)
+  // the mark: article's \@makefntext sets it flush right in a 1.8em box (an em is the font's quad: cmr8, 9, 10
+  // have 1.0625, 1.0278, 1.0000 of their size), amsart's after a 12pt \indent
+  const quad = fn[0] === 8 ? 1.062515 : fn[0] === 9 ? 1.027771 : 1.000003
+  if (std) r.push(`#pages .footnotes .fn { text-indent: 0; } #pages .footnotes .fn sup { display: inline-block; box-sizing: border-box; width: ${((1.8 * quad * fn[0] * 96) / 72.27).toFixed(3)}px; margin: 0; text-align: right; line-height: 0; }`)
+  if (ams) r.push(`#pages .footnotes .fn { text-indent: 0; } #pages .footnotes .fn sup { margin: 0 0 0 ${((12 * 96) / 72.27).toFixed(3)}px; }`)
   if (std) r.push(...standardClassCss(S, size, fontPx))
   if (ams) {
     // amsart's \\maketitle: title on a 42pt \\topskip, authors 30pt below in \\footnotesize, then the

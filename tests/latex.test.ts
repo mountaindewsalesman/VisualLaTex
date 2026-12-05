@@ -107,6 +107,16 @@ y &= 2
     expect(second.doc.content![0].type).toBe('title')
   })
 
+  it("shows TeX's input quotes as typeset and exports the original characters", () => {
+    const src = "It's a `quote' and ``double'' -- en --- em \\texttt{it's}.\n"
+    const r = fromLatex(`\\begin{document}\n${src}\\end{document}`)
+    const text = JSON.stringify(r.doc)
+    expect(text).toContain('It’s a ‘quote’ and “double” – en — em')
+    expect(text).toContain("it's")
+    const tex = toLatex(r.doc, { ...DEFAULT_SETTINGS, ...r.settings }, 'T').tex
+    expect(tex).toContain("It's a `quote' and ``double'' -- en --- em")
+  })
+
   it('round-trips figures through a zip image map', () => {
     const src = 'data:image/png;base64,AAAA'
     const { tex, images } = toLatex(
@@ -134,5 +144,20 @@ y &= 2
     expect(back.type).toBe('table')
     expect(back.content![0].content![0].type).toBe('tableHeader')
     expect(back.content![1].content![0].content![0].content![0].text).toBe('1 & 2')
+  })
+
+  it('keeps the column spec, rules and float of a tabular', () => {
+    const src = '\\begin{document}\n\\begin{table}[h]\n\\centering\n\\begin{tabular}{|l|c|p{3cm}|}\n\\hline\nA & B & C \\\\\n\\hline\n1 & \\multicolumn{2}{c}{2} \\\\\n\\cline{1-1}\n3 & 4 & 5 \\\\\n\\hline\n\\end{tabular}\n\\caption{Cap}\n\\end{table}\n\\end{document}'
+    const t0 = fromLatex(src).doc.content![0]
+    expect(t0.attrs).toMatchObject({ float: true, caption: 'Cap', place: 'center', end: 'h' })
+    expect(t0.content![0].content![1].attrs).toMatchObject({ align: 'center', bl: true })
+    expect(t0.content![0].content![2].attrs).toMatchObject({ pw: '3cm', br: true })
+    expect(t0.content![2].attrs).toMatchObject({ rules: 'c' })
+    const tex = toLatex(doc(t0), DEFAULT_SETTINGS).tex
+    expect(tex).toContain('\\begin{tabular}{|l|c|p{3cm}|}')
+    expect(tex).toContain('\\multicolumn{2}{c}{2}')
+    expect(tex).toContain('\\cline{1-1}')
+    expect(tex).toContain('\\caption{Cap}')
+    expect(tex).toContain('\\centering')
   })
 })

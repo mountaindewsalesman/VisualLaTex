@@ -6,6 +6,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { TextStyle, Color, FontSize } from '@tiptap/extension-text-style'
 import TextAlign from '@tiptap/extension-text-align'
 import { TableKit } from '@tiptap/extension-table'
+import { LTable, LRow, LCell, LHeader } from './tables'
 import { Placeholder } from '@tiptap/extensions'
 
 import { pdfFirstPageImage, renderPdfInto } from './pdf'
@@ -97,6 +98,7 @@ function applySettings() {
   pagesEl.style.setProperty('--margin', `${g.margin}px`)
   pagesEl.style.setProperty('--margin-l', `${g.left ?? g.margin}px`)
   pagesEl.style.setProperty('--margin-r', `${g.right ?? g.margin}px`)
+  pagesEl.style.setProperty('--text-w', `${p.width - (g.left ?? g.margin) - (g.right ?? g.margin)}px`)
   // TeX points (1/72.27in, not CSS's 1/72in); LaTeX's 11pt option sets \\normalsize at 10.95pt
   pagesEl.style.fontSize = `${((settings.fontSize === 11 ? 10.95 : settings.fontSize) * 96) / 72.27}px`
   pagesEl.classList.toggle('numbered-sections', settings.numberSections)
@@ -225,7 +227,11 @@ const editor = new Editor({
     Color,
     FontSize,
     TextAlign.configure({ types: ['heading', 'paragraph', 'title'], alignments: ['left', 'center', 'right', 'justify'] }),
-    TableKit.configure({ table: { resizable: false } }),
+    TableKit.configure({ table: false, tableRow: false, tableCell: false, tableHeader: false }),
+    LTable.configure({ resizable: false }),
+    LRow,
+    LCell,
+    LHeader,
     Placeholder.configure({
       placeholder: ({ node, editor: ed }) => {
         if (node.type.name === 'title') return 'Title'

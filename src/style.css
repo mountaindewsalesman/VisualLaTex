@@ -282,7 +282,7 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
   hyphens: auto;
   -webkit-hyphens: auto;
   word-wrap: break-word;
-  counter-reset: sec subsec subsubsec eq fig fn;
+  counter-reset: sec subsec subsubsec eq fig fn tab;
   caret-color: #000;
 }
 #pages:not(.measuring) .ProseMirror > .pb, #pages:not(.measuring) .ProseMirror .pb-in { margin-top: var(--pb) !important; }
@@ -297,12 +297,12 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 /* the paragraph indent is inherited by inline-block children (inline math, theorem heads); only the paragraph itself is indented */
 .ProseMirror :is(p, h1, h2, h3) * { text-indent: 0; }
 /* paragraphs broken into lines by texbreak.ts: only its <br>s end lines (an overfull line sticks out, as in TeX) */
-#pages .ProseMirror p.tex-par, .ProseMirror p.tex-par { white-space: nowrap; }
+#pages .ProseMirror p.tex-par, .ProseMirror p.tex-par, .footnotes .fn.tex-par { white-space: nowrap; }
 .footnotes .fn { text-indent: var(--fn-indent, 1em); }
 .footnotes .fn + .fn { margin-top: 0.1em; }
 .footnotes .fn sup { font-size: 0.7em; margin-right: 0.1em; }
 .fn-measure { position: absolute; visibility: hidden; left: -9999px; top: 0; }
-.ProseMirror sup.fn-mark { cursor: pointer; font-size: 0.7em; line-height: 0; vertical-align: 0.6em; }
+.ProseMirror sup.fn-mark { white-space: nowrap; cursor: pointer; font-size: 0.7em; line-height: 0; vertical-align: 0.6em; }
 .ProseMirror sup.fn-mark::before { counter-increment: fn; content: counter(fn); }
 .ProseMirror sup.fn-mark:hover, .ProseMirror sup.fn-mark.selected { color: var(--accent); outline: 1px solid var(--accent-line); }
 .fn-editor { position: fixed; z-index: 60; width: 360px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,0.15); padding: 6px; }
@@ -358,14 +358,54 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 }
 
 /* tables */
-.ProseMirror .tableWrapper { margin: 0.6em 0 1em; display: flex; justify-content: center; overflow-x: auto; }
-.ProseMirror table { border-collapse: collapse; table-layout: auto; }
+/* tables: tabular as LaTeX sets it. Columns are as wide as their text plus \tabcolsep (6pt) each side, rules are
+   0.4pt (\arrayrulewidth) box-shadows that take their space from the padding, rows have a strut of
+   0.7 / 0.3 \baselineskip. Cell attributes: data-bl / data-br (vertical rules, "-off" when absent), data-pw (p{} column),
+   rows: data-rules (\hline "h", booktabs "top" "mid"), the wrapper: data-end (rules below the last row), data-place. */
+#pages { --tpt: calc(96px / 72.27); --rw: calc(0.4 * var(--tpt)); }
+/* The tabular is a box in a line: the baseline is --a below the top of a 1lh line and --b above its bottom (Latin Modern: about
+   (lh +- 0.55em) / 2), TeX puts \lineskip (1pt) between a line and a box taller than the baselineskip, a depth of ~0.1em
+   below the line above and an ascender (0.694em) above the line below. */
+.ProseMirror .tableWrapper { display: flex; flex-direction: column; align-items: center; }
+.ProseMirror .tableWrapper[data-place='left'] { align-items: flex-start; }
+.ProseMirror .tableWrapper[data-place='inline'] { align-items: flex-start; padding-left: var(--parindent, 1.5em); }
+.ProseMirror .tableWrapper:not([data-float]) { padding-block: var(--tpt); margin: calc(0.15em - (1lh - 0.55em) / 2) 0 calc(0.694em - (1lh + 0.55em) / 2); }
+.ProseMirror .tableWrapper[data-place="center"]:not([data-float]) { padding-block: calc(var(--centersep, 10) * var(--tpt) + var(--tpt)); }
+.ProseMirror .tableWrapper[data-float] { padding-block: calc(var(--intextsep, 12) * var(--tpt)) calc(var(--intextsep, 12) * var(--tpt) + var(--tpt)); margin: calc(0.1em - (1lh - 0.55em) / 2) 0 calc(0.694em - (1lh + 0.55em) / 2); }
+.ProseMirror .tableWrapper[data-float][data-caption] { padding-bottom: calc(var(--intextsep, 12) * var(--tpt)); margin-bottom: 0; }
+.ProseMirror .tableWrapper[data-float][data-caption] + .tableWrapper:not([data-float]) { margin-top: calc(-0.05em - (1lh - 0.55em) / 2); }
+.ProseMirror table { border-collapse: separate; border-spacing: 0; table-layout: auto; width: auto; max-width: 100%; }
 .ProseMirror td, .ProseMirror th {
-  border: 0; box-shadow: inset 0.4pt 0.4pt 0 #000; padding: 0.15em 0.5em; min-width: 3em; vertical-align: top; position: relative; text-align: left;
+  border: 0; box-sizing: content-box; vertical-align: baseline; position: relative; text-align: left; font-weight: inherit; white-space: nowrap;
+  padding: var(--pt, 0px) calc(var(--pr, 0px) + 6 * var(--tpt)) var(--pb, 0px) calc(var(--pl, 0px) + 6 * var(--tpt));
+  background: var(--gl, none), var(--gr, none), var(--gt, none), var(--gb, none);
 }
-.ProseMirror table { box-shadow: inset -0.4pt -0.4pt 0 #000; }
 .ProseMirror th { font-weight: 700; }
-.ProseMirror td p, .ProseMirror th p { margin: 0; text-align: left; }
+.ProseMirror :is(td, th)::before { content: none; position: absolute; left: -0.5px; right: -0.5px; background: #000; }
+.ProseMirror tr:is([data-rules='h h'], [data-rules~='top'], [data-rules~='mid']) > :is(td, th)::before { content: ''; }
+.ProseMirror td[data-pw], .ProseMirror th[data-pw] { white-space: normal; text-align: justify; }
+/* an empty cell keeps a width to click in */
+.ProseMirror :is(td, th):has(> p:only-child > br:only-child) { min-width: 2em; }
+.ProseMirror :is(td, th):not([data-bl-off]) { --gl: linear-gradient(#000 0 0) left / var(--rw) 100% no-repeat; --pl: var(--rw); }
+.ProseMirror :is(td, th):last-child:not([data-br-off]) { --gr: linear-gradient(#000 0 0) right / var(--rw) 100% no-repeat; --pr: var(--rw); }
+.ProseMirror tr[data-rules~='h'] > :is(td, th) { --gt: linear-gradient(#000 0 0) top / 100% var(--rw) no-repeat; --pt: var(--rw); }
+.ProseMirror tr[data-rules='h h'] > :is(td, th) { --gt: linear-gradient(#000 0 0) top / 100% var(--rw) no-repeat; --pt: calc(7 * var(--rw)); }
+.ProseMirror tr[data-rules='h h'] > :is(td, th)::before { top: calc(6 * var(--rw)); height: var(--rw); }
+.ProseMirror tr[data-rules~='c'] > :is(td, th) { --pt: var(--rw); }
+.ProseMirror tr[data-rules~='c'] > :is(td, th)[data-ct] { --gt: linear-gradient(#000 0 0) top / 100% var(--rw) no-repeat; }
+.ProseMirror tr[data-rules~='top'] > :is(td, th) { --pt: calc(0.08em + 0.65ex); }
+.ProseMirror tr[data-rules~='top'] > :is(td, th)::before { top: 0; height: 0.08em; }
+.ProseMirror tr[data-rules~='mid'] > :is(td, th) { --pt: calc(1.05ex + 0.05em); }
+.ProseMirror tr[data-rules~='mid'] > :is(td, th)::before { top: 0.4ex; height: 0.05em; }
+.ProseMirror .tableWrapper[data-end~='h'] tr:last-child > :is(td, th) { --gb: linear-gradient(#000 0 0) bottom / 100% var(--rw) no-repeat; --pb: var(--rw); }
+.ProseMirror .tableWrapper[data-end~='bot'] tr:last-child > :is(td, th) { --pb: calc(1.05ex + 0.08em); }
+.ProseMirror .tableWrapper[data-end~='bot'] tr:last-child > :is(td, th)::after { content: ''; position: absolute; left: -0.5px; right: -0.5px; bottom: 0.65ex; height: 0.08em; background: #000; }
+.ProseMirror td > p, .ProseMirror th > p { margin: 0; text-indent: 0; text-align: inherit; min-height: 0; position: relative; top: calc(0.2lh - 0.275em); }
+/* a p{} column is as wide as given, not as wide as its text */
+.ProseMirror td[data-pw] > p, .ProseMirror th[data-pw] > p { width: 0; min-width: 100%; }
+.ProseMirror .tab-caption { width: fit-content; max-width: var(--text-w, 100%); text-align: justify; margin-top: calc(11 * var(--tpt) + 0.683em - (1lh + 0.55em) / 2); user-select: none; }
+.ProseMirror .tableWrapper[data-caption] { counter-increment: tab; }
+.ProseMirror .tab-caption::before { content: 'Table ' counter(tab) ': '; }
 .ProseMirror .selectedCell::after { content: ''; position: absolute; inset: 0; background: rgba(47, 91, 211, 0.12); pointer-events: none; }
 
 /* page breaks */
@@ -807,3 +847,7 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
   .ProseMirror > * p:has(.pgap) { break-inside: auto; orphans: 1; widows: 1; }
   .pgap > span + span { height: var(--print-h) !important; }
 }
+
+/* TeX's ligatures (ff fi fl ffi ffl, quotes, dashes) in text, none in typewriter; no discretionary ones */
+.ProseMirror { font-variant-ligatures: common-ligatures; font-feature-settings: 'liga' 1, 'dlig' 0; }
+.ProseMirror code, .ProseMirror pre, .ProseMirror .tt { font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'dlig' 0; }
