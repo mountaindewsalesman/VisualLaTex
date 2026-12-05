@@ -297,12 +297,12 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 /* the paragraph indent is inherited by inline-block children (inline math, theorem heads); only the paragraph itself is indented */
 .ProseMirror :is(p, h1, h2, h3) * { text-indent: 0; }
 /* paragraphs broken into lines by texbreak.ts: only its <br>s end lines (an overfull line sticks out, as in TeX) */
-#pages .ProseMirror p.tex-par, .ProseMirror p.tex-par { white-space: nowrap; }
+#pages .ProseMirror p.tex-par, .ProseMirror p.tex-par, .footnotes .fn.tex-par { white-space: nowrap; }
 .footnotes .fn { text-indent: var(--fn-indent, 1em); }
 .footnotes .fn + .fn { margin-top: 0.1em; }
 .footnotes .fn sup { font-size: 0.7em; margin-right: 0.1em; }
 .fn-measure { position: absolute; visibility: hidden; left: -9999px; top: 0; }
-.ProseMirror sup.fn-mark { cursor: pointer; font-size: 0.7em; line-height: 0; vertical-align: 0.6em; }
+.ProseMirror sup.fn-mark { white-space: nowrap; cursor: pointer; font-size: 0.7em; line-height: 0; vertical-align: 0.6em; }
 .ProseMirror sup.fn-mark::before { counter-increment: fn; content: counter(fn); }
 .ProseMirror sup.fn-mark:hover, .ProseMirror sup.fn-mark.selected { color: var(--accent); outline: 1px solid var(--accent-line); }
 .fn-editor { position: fixed; z-index: 60; width: 360px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,0.15); padding: 6px; }

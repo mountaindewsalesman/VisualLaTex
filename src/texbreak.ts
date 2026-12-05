@@ -522,41 +522,32 @@ interface Piece {
 }
 
 /**
- * The item list of a paragraph node at `pos` (the position before it), measured with the fonts
- * the page uses. Returns null when something cannot be measured yet (fonts loading).
+ * Builds a paragraph's item list from what is fed to it in order: text (words in TFM widths with kerns and
+ * ligatures, interword glue of the font with its space factor, hyphenation points), boxes (inline math,
+ * marks) and forced breaks. Positions are whatever the caller wants to find the breaks by (document
+ * positions, or character offsets into the text of a DOM element).
  */
-export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: HTMLElement): Item[] | null {
-  const items: Item[] = []
-  const pcs = getComputedStyle(el)
-  const indent = parseFloat(pcs.textIndent) || 0
-  // a run-in head floated beside the paragraph (amsart's "Abstract.", theorem heads) shortens its first line
-  const r = document.createRange()
-  r.selectNodeContents(el)
-  const first = [...r.getClientRects()].find((x) => x.width > 0)
-  const box = el.getBoundingClientRect()
-  const intrude = first ? Math.max(0, first.left - box.left - (parseFloat(pcs.paddingLeft) || 0) - (parseFloat(pcs.borderLeftWidth) || 0) - indent) : 0
-  // a floated head (amsart's "Abstract.", a theorem head, a run-in \\subsection): TeX's width of its text
-  const floatHead = intrude > 0 ? (!el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : el.previousElementSibling) : null
-  const fix = floatHead && getComputedStyle(floatHead).float !== 'none' ? texCorrection(floatHead) : 0
-  if (indent + intrude > 0.01) items.push({ k: 'box', w: indent + intrude + fix, cw: indent + intrude })
-  const amsthm = getComputedStyle(el).getPropertyValue('--amsthm').trim() === '1'
-  // a floated theorem head: with amsthm its spaces and the 5pt gap after it are glue of the first line
-  // (the float cannot stretch, so what they gain or lose is carried to the line's first space)
-  const head = !el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : null
-  const thm = head?.classList.contains('env-head') && intrude > 0 ? head.querySelector('.thm-head:not(.proof-head)') : null
-  if (amsthm && thm) headGlue(items, thm)
-  let sf = 1000
-  let word: Piece[] = []
-  let ready = true
+export class ItemBuilder {
+  items: Item[] = []
+  sf = 1000
+  /** false if a font was not loaded yet */
+  ready = true
+  /** the fixed gap after a theorem head, set by the caller and used by the next space */
+  headGap = 0
+  headFlex = false
+  private word: Piece[] = []
   /** a word may follow glue only if TeX is to hyphenate it */
-  let afterGlue = false
-  const flush = () => {
+  private afterGlue = false
+
+  /** ends the word being collected: its boxes and hyphenation penalties */
+  flush() {
+    const { items, word } = this
     if (!word.length) return
     const text = word.map((p) => p.text).join('')
     // break offsets within the word: after explicit hyphens, and hyphenation points of its letters
     const cuts = new Map<number, 'ex' | 'hy'>()
     for (let i = 0; i < text.length - 1; i++) if (text[i] === '-' && text[i + 1] !== '-' && i > 0) cuts.set(i + 1, 'ex')
-    if (afterGlue && !text.includes('-')) {
+    if (this.afterGlue && !text.includes('-')) {
       let a = 0
       while (a < text.length && !isLetter(text[a])) a++
       let b = a
@@ -605,90 +596,135 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
       }
       at = o
     }
-    word = []
-    afterGlue = false
+    this.word = []
+    this.afterGlue = false
   }
-  let headGap = 0
-  let headFlex = false
-  const space = (f: Font, at: number, nobreak: boolean) => {
-    flush()
+
+  space(f: Font, at: number, nobreak: boolean) {
+    this.flush()
+    const { items } = this
     const last = items[items.length - 1]
     if (!last || last.k === 'glue') return // leading or doubled spaces
-    if (headGap) {
+    if (this.headGap) {
       const pt = 96 / 72.27
-      items.push({ k: 'glue', w: headGap, y: headFlex ? pt : 0, z: headFlex ? pt : 0, pos: at, adv: f.adv, nobreak: true })
-      headGap = 0
+      items.push({ k: 'glue', w: this.headGap, y: this.headFlex ? pt : 0, z: this.headFlex ? pt : 0, pos: at, adv: f.adv, nobreak: true })
+      this.headGap = 0
       return
     }
     let { space: w, stretch: y, shrink: z } = f
     // a control space (~) is always a plain interword space
-    const s = nobreak ? 1000 : sf
+    const s = nobreak ? 1000 : this.sf
     if (s !== 1000) {
       if (s >= 2000) w += f.extra
       y = (y * s) / 1000
       z = (z * 1000) / s
     }
     items.push({ k: 'glue', w, y, z, pos: at, adv: f.adv, nobreak })
-    afterGlue = true
+    this.afterGlue = true
   }
+
+  /** a run of text in one font whose first character is at position `at` */
+  text(t: string, f: Font, at: number) {
+    if (!f.ready) this.ready = false
+    let i = 0
+    while (i < t.length) {
+      const c = t[i]
+      if (c === ' ' || c === '\u00a0' || c === '\n' || c === '\t') {
+        this.space(f, at + i, c === '\u00a0')
+        i++
+        continue
+      }
+      let j = i
+      while (j < t.length && !/[ \u00a0\n\t]/.test(t[j])) {
+        const code = sfCode(t[j])
+        if (code) this.sf = code > 1000 && this.sf < 1000 ? 1000 : code
+        j++
+      }
+      this.word.push({ text: t.slice(i, j), font: f, pos: at + i })
+      i = j
+    }
+  }
+
+  /** what is not text ends the word and the glue before it */
+  interrupt() {
+    this.flush()
+    this.afterGlue = false
+    this.headGap = 0
+  }
+
+  /** \\ and \newline: \hfil\break */
+  hardBreak() {
+    this.interrupt()
+    this.items.push({ k: 'pen', w: 0, p: 10000 }, { k: 'glue', w: 0, y: 0, z: 0, fil: true }, { k: 'pen', w: 0, p: -10000 })
+    this.sf = 1000
+  }
+
+  /** \unskip, then \penalty10000 \parfillskip \penalty-10000 (with TeX's final break counting as hyphenated) */
+  finish(): Item[] | null {
+    const { items } = this
+    this.flush()
+    if (!this.ready) return null
+    while (items.length && items[items.length - 1].k === 'glue') items.pop()
+    items.push({ k: 'pen', w: 0, p: 10000 }, { k: 'glue', w: 0, y: 0, z: 0, fil: true }, { k: 'pen', w: 0, p: -10000, f: true, final: true })
+    return items
+  }
+}
+
+/**
+ * The item list of a paragraph node at `pos` (the position before it), measured with the fonts
+ * the page uses. Returns null when something cannot be measured yet (fonts loading).
+ */
+export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: HTMLElement): Item[] | null {
+  const b = new ItemBuilder()
+  const items = b.items
+  const pcs = getComputedStyle(el)
+  const indent = parseFloat(pcs.textIndent) || 0
+  // a run-in head floated beside the paragraph (amsart's "Abstract.", theorem heads) shortens its first line
+  const r = document.createRange()
+  r.selectNodeContents(el)
+  const first = [...r.getClientRects()].find((x) => x.width > 0)
+  const box = el.getBoundingClientRect()
+  const intrude = first ? Math.max(0, first.left - box.left - (parseFloat(pcs.paddingLeft) || 0) - (parseFloat(pcs.borderLeftWidth) || 0) - indent) : 0
+  // a floated head (amsart's "Abstract.", a theorem head, a run-in \\subsection): TeX's width of its text
+  const floatHead = intrude > 0 ? (!el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : el.previousElementSibling) : null
+  const fix = floatHead && getComputedStyle(floatHead).float !== 'none' ? texCorrection(floatHead) : 0
+  if (indent + intrude > 0.01) items.push({ k: 'box', w: indent + intrude + fix, cw: indent + intrude })
+  const amsthm = getComputedStyle(el).getPropertyValue('--amsthm').trim() === '1'
+  // a floated theorem head: with amsthm its spaces and the 5pt gap after it are glue of the first line
+  // (the float cannot stretch, so what they gain or lose is carried to the line's first space)
+  const head = !el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : null
+  const thm = head?.classList.contains('env-head') && intrude > 0 ? head.querySelector('.thm-head:not(.proof-head)') : null
+  if (amsthm && thm) headGlue(items, thm)
   node.forEach((child, offset) => {
     const at = pos + 1 + offset
     if (child.isText) {
       const dom = view.domAtPos(at + 1)
       const host = dom.node.nodeType === 3 ? dom.node.parentElement : (dom.node as Element)
-      const f = fontOf(host ?? el)
-      if (!f.ready) ready = false
-      const t = child.text!
-      let i = 0
-      while (i < t.length) {
-        const c = t[i]
-        if (c === ' ' || c === ' ' || c === '\n' || c === '\t') {
-          space(f, at + i, c === ' ')
-          i++
-          continue
-        }
-        let j = i
-        while (j < t.length && !/[  \n\t]/.test(t[j])) {
-          const code = sfCode(t[j])
-          if (code) sf = code > 1000 && sf < 1000 ? 1000 : code
-          j++
-        }
-        word.push({ text: t.slice(i, j), font: f, pos: at + i })
-        i = j
-      }
+      b.text(child.text!, fontOf(host ?? el), at)
       return
     }
-    flush()
-    afterGlue = false
-    headGap = 0
     if (child.type.name === 'hardBreak') {
-      // \\ and \newline: \hfil\break
-      items.push({ k: 'pen', w: 0, p: 10000 }, { k: 'glue', w: 0, y: 0, z: 0, fil: true }, { k: 'pen', w: 0, p: -10000 })
-      sf = 1000
+      b.hardBreak()
       return
     }
+    b.interrupt()
     const d = view.nodeDOM(at) as HTMLElement | null
     if (!d || !(d instanceof HTMLElement)) return
     const cs = getComputedStyle(d)
     const w = d.getBoundingClientRect().width + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0)
     items.push(d.matches('.thm-head') || d.querySelector(':scope > .thm-head') ? { k: 'box', w: w + texCorrection(d), cw: w } : { k: 'box', w })
     // \footnote keeps the space factor of what precedes it; math sets 1000
-    if (child.type.name !== 'footnote') sf = 1000
+    if (child.type.name !== 'footnote') b.sf = 1000
     // a theorem head ends with \\labelsep or amsthm's \\thm@headsep (5pt) and \\ignorespaces: the space after it is
     // that gap, fixed in LaTeX's \\newtheorem, 5pt plus1pt minus1pt (and the head's own spaces stretch) with amsthm
     const th = d.matches('.thm-head') ? d : d.querySelector('.thm-head')
     if (th) {
-      headGap = (5 * 96) / 72.27
-      headFlex = amsthm && !th.classList.contains('proof-head')
-      if (headFlex) headGlue(items, th, true)
+      b.headGap = (5 * 96) / 72.27
+      b.headFlex = amsthm && !th.classList.contains('proof-head')
+      if (b.headFlex) headGlue(items, th, true)
     }
   })
-  flush()
-  if (!ready) return null
-  // \unskip, then \penalty10000 \parfillskip \penalty-10000 (with TeX's final break counting as hyphenated)
-  while (items.length && items[items.length - 1].k === 'glue') items.pop()
-  items.push({ k: 'pen', w: 0, p: 10000 }, { k: 'glue', w: 0, y: 0, z: 0, fil: true }, { k: 'pen', w: 0, p: -10000, f: true, final: true })
-  return items
+  return b.finish()
 }
 
 /**
@@ -769,6 +805,96 @@ function decorate(items: Item[], width: number, base: number): Rel | null {
   return out
 }
 
+/** the exact content width of a block (clientWidth rounds to whole pixels) */
+function contentWidth(cs: CSSStyleDeclaration) {
+  return parseFloat(cs.width) - (cs.boxSizing === 'border-box' ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0) : 0)
+}
+
+/** what is drawn at a chosen break: a forced line break, after a "-" at a hyphenation point */
+function breakSpan(hy: boolean) {
+  const s = document.createElement('span')
+  s.className = 'tex-br'
+  if (hy) s.append(Object.assign(document.createElement('span'), { className: 'tex-hy', textContent: '-' }))
+  s.append(document.createElement('br'))
+  return s
+}
+
+/* ------------------------------------------------- paragraphs outside the editor */
+
+/** what sets as one box in a line: a footnote's mark, inline math, pictures */
+const ATOMIC = 'sup, math-field, .ML__latex, img, svg, .katex'
+
+/**
+ * Gives the text of a block that is not in the editor (a footnote) TeX's line breaks: its text, inline
+ * formatting and boxes become an item list, the breaks are chosen as for a paragraph of the editor and
+ * drawn into the element itself (a <br> at each break, a "-" at hyphenation points, the width of every
+ * space as word-spacing). The element must be freshly built, laid out and no wider than its text needs;
+ * returns false (leaving it alone) when a font is not loaded yet.
+ */
+export function texJustify(el: HTMLElement): boolean {
+  const cs = getComputedStyle(el)
+  const b = new ItemBuilder()
+  const indent = parseFloat(cs.textIndent) || 0
+  if (indent > 0.01) b.items.push({ k: 'box', w: indent })
+  const texts: { node: Text; at: number }[] = []
+  let at = 0
+  const walk = (parent: Node) => {
+    for (const n of Array.from(parent.childNodes)) {
+      if (n.nodeType === 3) {
+        const t = n.textContent ?? ''
+        b.text(t, fontOf(n.parentElement ?? el), at)
+        texts.push({ node: n as Text, at })
+        at += t.length
+      } else if (n instanceof HTMLElement) {
+        if (n.tagName === 'BR') b.hardBreak()
+        else if (n.matches(ATOMIC)) {
+          b.interrupt()
+          const ns = getComputedStyle(n)
+          b.items.push({ k: 'box', w: n.getBoundingClientRect().width + (parseFloat(ns.marginLeft) || 0) + (parseFloat(ns.marginRight) || 0) })
+          // a footnote mark keeps the space factor of what precedes it; math sets 1000
+          if (n.tagName !== 'SUP') b.sf = 1000
+        } else walk(n)
+      }
+    }
+  }
+  walk(el)
+  const items = b.finish()
+  if (!items) return false
+  const rel = decorate(items, contentWidth(cs), 0)
+  if (!rel) return false
+  const spaces = new Map(rel.ws.map((w) => [w.at, w.px]))
+  const breaks = new Map(rel.br.map((x) => [x.at, x.hy]))
+  for (const { node, at: start } of texts) {
+    const t = node.textContent ?? ''
+    const frag = document.createDocumentFragment()
+    let from = 0
+    const cut = (to: number) => {
+      if (to > from) frag.append(t.slice(from, to))
+      from = to
+    }
+    for (let i = 0; i < t.length; i++) {
+      const hy = breaks.get(start + i)
+      if (hy !== undefined) {
+        cut(i)
+        frag.append(breakSpan(hy))
+      }
+      const px = spaces.get(start + i)
+      if (px !== undefined) {
+        cut(i)
+        const w = document.createElement('span')
+        w.style.wordSpacing = `${px}px`
+        w.textContent = t[i]
+        frag.append(w)
+        from = i + 1
+      }
+    }
+    cut(t.length)
+    node.replaceWith(frag)
+  }
+  el.classList.add('tex-par')
+  return true
+}
+
 const cache = new WeakMap<PMNode, { key: string; rel: Rel | null }>()
 
 function compute(view: EditorView): { decos: Decoration[]; sig: string } {
@@ -782,7 +908,7 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
     const cs = getComputedStyle(el)
     if (cs.textAlign !== 'justify') return false
     // the exact content width (clientWidth rounds to whole pixels)
-    const width = parseFloat(cs.width) - (cs.boxSizing === 'border-box' ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0) : 0)
+    const width = contentWidth(cs)
     const k = `${width}|${cs.textIndent}|${cs.font}|${cs.textTransform}`
     let c = cache.get(node)
     if (!c || c.key !== k) {
@@ -799,13 +925,7 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
       decos.push(
         Decoration.widget(
           at,
-          () => {
-            const s = document.createElement('span')
-            s.className = 'tex-br'
-            if (b.hy) s.append(Object.assign(document.createElement('span'), { className: 'tex-hy', textContent: '-' }))
-            s.append(document.createElement('br'))
-            return s
-          },
+          () => breakSpan(b.hy),
           { side: -2, key: `tb${b.hy ? 'h' : ''}${at}`, ignoreSelection: true },
         ),
       )
