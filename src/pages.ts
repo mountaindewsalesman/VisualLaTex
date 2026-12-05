@@ -114,7 +114,7 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number
     for (const c of Array.from(n.childNodes)) {
       if (c.nodeType === 3) for (let k = 0; k < (c.textContent ?? '').length; k++) units.push({ node: c, off: k })
       else if (c instanceof HTMLElement) {
-        if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap')) continue
+        if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap') || c.classList.contains('tex-br')) continue
         if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
         else walk(c)
       }
@@ -131,7 +131,9 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number
       const rs = r.getClientRects()
       b = rs[rs.length - 1] ?? r.getBoundingClientRect()
     }
-    return b.bottom - 2
+    // the middle of a character: its box is taller than the line spacing, so its bottom reaches into
+    // the next line
+    return (b.top + b.bottom) / 2 - 2
   }
   let lo = 0
   let hi = units.length
@@ -434,6 +436,12 @@ export function createPagination(opts: {
       return h > 0 ? h + sepH : 0
     }
     const limit = (k: number, extra = 0) => contentBottom(k) - area(k, extra)
+    // a block's box ends a little below its last baseline (the line box under Latin Modern's hhea
+    // metrics: (line-height - 1.417em) / 2 + 0.29em); TeX lets the last baseline reach \\textheight
+    const pcs = getComputedStyle(view.dom)
+    const fs = parseFloat(pcs.fontSize) || 16
+    const lhPx = parseFloat(pcs.lineHeight) || fs * 1.2
+    const lineDepth = Math.max(0, (lhPx - 1.417 * fs) / 2 + 0.29 * fs)
     let offset = 0
     let prevBottom = 0
     let forceNext = false
@@ -457,7 +465,7 @@ export function createPagination(opts: {
         target = contentTop(k)
       } else if (top > limit(k, own)) {
         target = contentTop(k + 1)
-      } else if (top + h > limit(k, own) + 0.5 && top > contentTop(k) + 1 && !it.manual) {
+      } else if (top + h - lineDepth > limit(k, own) + 0.5 && top > contentTop(k) + 1 && !it.manual) {
         // a paragraph is split between pages at a line; anything else moves to the next page
         split = it.node.isTextblock && !it.keepWithNext && splitParagraph(view, it, offset, k)
         if (!split) target = contentTop(k + 1)
