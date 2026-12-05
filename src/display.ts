@@ -1,3 +1,5 @@
+import { MED_SKIP } from './texbreak'
+
 /**
  * Vertical placement of displayed equations as TeX does it.
  *
@@ -173,6 +175,9 @@ interface Plan {
   align: boolean
   multline: boolean
   short: boolean
+  /** no \abovedisplayskip (a number set above the formula, §1205) or no \belowdisplayskip (one set below it) */
+  noG1: boolean
+  noG2: boolean
   mt: number
   mb: number
 }
@@ -256,6 +261,92 @@ function placeTags(el: HTMLElement, f: FormulaBox, leqno: boolean): HTMLElement[
   return out
 }
 
+/** an equation number set on a line of its own, above or below the formula (§1205, amsmath's \shifttag@) */
+type Moved = 'above' | 'below' | null
+
+/**
+ * Sets a display across the line as TeX does (§1199–1202): with z the line's width, w the formula's
+ * and e the number's, the formula is centred, (z - w) / 2 from the left, unless that leaves less than
+ * twice the number's width beside it: then it is centred in what the number leaves, (z - w - e) / 2.
+ * A formula too wide for the line with its number and a quad (q = e + \quad) is first squeezed (only
+ * \medmuskip shrinks, by its minus 4mu); if it still does not fit, the number goes on a line of its own
+ * below it (above with \leqno). amsmath's multline sets its first row \multlinegap from the left, its
+ * last \multlinegap from the right (or \multlinetaggap from its number), the others centred; a number
+ * that does not fit beside its row goes on a line of its own. split has no space between its columns
+ * (MathLive puts 0.5em around and 1em between): the relation's \thickmuskip is in its right column.
+ */
+function placeFormula(el: HTMLElement, tags: HTMLElement[], leqno: boolean): Moved {
+  const mf = el.querySelector('math-field') as (HTMLElement & { value?: string }) | null
+  const body = mf?.shadowRoot?.querySelector('.ML__latex > .ML__base') as HTMLElement | null | undefined
+  if (!mf || !body) return null
+  el.classList.add('tex-h')
+  const env = el.dataset.env ?? ''
+  const fs = parseFloat(getComputedStyle(mf).fontSize) || 16
+  const table = body.querySelector<HTMLElement>(':scope > .ML__mtable')
+  if (table && /\\begin\{split\}/.test(mf.value ?? '')) {
+    const seps = Array.from(table.querySelectorAll<HTMLElement>(':scope > .ML__arraycolsep'))
+    seps.forEach((sp, i) => (sp.style.width = i === 0 || i === seps.length - 1 ? '0' : '0.2778em'))
+  }
+  mf.style.marginLeft = '0px'
+  mf.style.removeProperty('--tex-med')
+  const box = el.getBoundingClientRect()
+  const z = box.width
+  const e = tags.length === 1 && !ALIGN_ENVS.test(env) ? tags[0].getBoundingClientRect().width : 0
+  let r = body.getBoundingClientRect()
+  const off = r.left - mf.getBoundingClientRect().left
+  let w = r.width
+  let moved: Moved = null
+  if (!ALIGN_ENVS.test(env)) {
+    // §1201: squeeze the formula to fit with its number (z - q), or else to the line (z)
+    const meds = body.querySelectorAll(`:scope > span[style="${MED_SKIP}"]`).length
+    const shrink = meds * (4 / 18) * fs
+    const q = e ? e + fs : 0
+    let target = w
+    if (w + q > z) {
+      if (e && w - shrink + q <= z) target = z - q
+      else {
+        if (e) moved = leqno ? 'above' : 'below'
+        if (w > z) target = z
+      }
+    }
+    if (target < w && meds) {
+      mf.style.setProperty('--tex-med', `${(-Math.min(shrink, w - target) / meds).toFixed(3)}px`)
+      w = body.getBoundingClientRect().width
+    }
+    let d = (z - w) / 2
+    if (e && !moved && d < 2 * e) d = (z - w - e) / 2
+    mf.style.marginLeft = `${(Math.max(0, d) - off).toFixed(2)}px`
+    return moved
+  }
+  if (/^multline/.test(env) && table) {
+    const gap = (10 * 96) / 72.27 // \multlinegap and \multlinetaggap: 10pt
+    // each row is an entry of the table's one column; its content is the box after the \pstrut
+    const entries = Array.from(table.querySelectorAll<HTMLElement>(':scope > span > .ML__vlist-t > .ML__vlist-r > .ML__vlist > span')).filter((x) => x.querySelector(':scope > .ML__pstrut'))
+    const n = entries.length
+    const tagW = tags.length ? tags[0].getBoundingClientRect().width : 0
+    entries.forEach((en, i) => {
+      const c = (en.children[1] as HTMLElement | undefined) ?? en
+      const cr = c.getBoundingClientRect()
+      const tagHere = tags.length > 0 && i === (leqno ? 0 : n - 1)
+      // amsmath's \mmeasure@: the number goes on its own line when the row, the number and \multlinetaggap
+      // are wider than the line
+      const shifted = tagHere && cr.width + tagW + gap > z
+      if (tagHere && shifted) moved = leqno ? 'above' : 'below'
+      let x: number
+      if (i === 0) x = box.left + (tagHere && !shifted && leqno ? tagW + gap : gap)
+      else if (i === n - 1) x = box.right - (tagHere && !shifted && !leqno ? tagW + gap : gap) - cr.width
+      else x = box.left + (z - cr.width) / 2
+      const now = parseFloat(en.style.left) || 0
+      en.style.left = `${(now + x - cr.left).toFixed(2)}px`
+    })
+    return moved
+  }
+  // align, gather...: the alignment is centred on the line
+  r = body.getBoundingClientRect()
+  mf.style.marginLeft = `${(Math.max(0, (z - r.width) / 2) - off).toFixed(2)}px`
+  return null
+}
+
 /**
  * Sets the margins of the displays under root so that their baselines (and the text's after them)
  * land where TeX puts them. Reads the class's skips from --tex-display (classstyle.ts): nothing
@@ -277,6 +368,9 @@ export function layoutDisplays(root: HTMLElement): boolean {
   const [above, aboveShort, below, belowShort, jot, B] = v.map((x) => x * PT)
   const lineskip = PT // \lineskip 1pt, \lineskiplimit 0pt
   if (!displays.length) return true
+  // across the line first (§1202), then the boxes
+  const moved = new Map<HTMLElement, Moved>()
+  for (const el of displays) moved.set(el, placeFormula(el, tagged.get(el) ?? [], leqno))
   const plans = new Map<HTMLElement, Plan>()
   // measure everything first: changing one margin moves what follows, not the distances
   for (const el of displays) {
@@ -288,22 +382,66 @@ export function layoutDisplays(root: HTMLElement): boolean {
     const rows = align && f.rows.length ? f.rows : [f.base]
     let h: number
     let d: number
+    let top = rows[0]
+    let bottom = rows[rows.length - 1]
+    let noG1 = false
+    let noG2 = false
+    const mv = moved.get(el)
+    const tags = tagged.get(el) ?? []
+    const shiftTags = (dy: number) => tags.forEach((t) => (t.style.top = `${((parseFloat(t.style.top) || 0) + dy).toFixed(2)}px`))
+    // "(1)": parentheses are .75em high and .25em deep
+    const tagH = 0.75 * f.fs
+    const tagD = 0.25 * f.fs
     if (align) {
       // each row has amsmath's \strut@ (eqnarray's rows have none)
       const strut = env.startsWith('eqnarray') ? 0 : 1
       h = Math.max(rows[0] - (f.base - f.h), 0.7 * B * strut)
       d = Math.max(f.base + f.d - rows[rows.length - 1], 0.3 * B * strut)
+      // multline's number on a line of its own (\shifttag@): a \normalbaselines line above the first row
+      // (the row becomes 1.7\baselineskip high) or below the last (1.3\baselineskip deep)
+      if (multline && mv === 'above') {
+        shiftTags(-B)
+        h = Math.max(h, 1.7 * B)
+      } else if (multline && mv === 'below') {
+        shiftTags(B)
+        d = Math.max(d, 1.3 * B)
+      }
+    } else if (mv === 'below') {
+      // §1205: the number is appended below the formula with the usual interline glue, and
+      // \belowdisplayskip is dropped
+      h = f.h
+      const dist = Math.max(B, f.d + tagH + lineskip)
+      shiftTags(dist)
+      bottom = f.base + dist
+      d = tagD
+      noG2 = true
+    } else if (mv === 'above') {
+      // §1205: with \leqno the number comes first, right after the text (no \abovedisplayskip)
+      const dist = Math.max(B, tagD + f.h + lineskip)
+      shiftTags(-dist)
+      top = f.base - dist
+      h = tagH
+      d = f.d
+      noG1 = true
     } else {
       h = f.h
       d = f.d
-      if (tagged.get(el)?.length) {
-        // "(1)" is hpacked with the formula: parentheses are .75em high and .25em deep
-        h = Math.max(h, 0.75 * f.fs)
-        d = Math.max(d, 0.25 * f.fs)
+      if (tags.length) {
+        // §1204: the number is hpacked with the formula
+        h = Math.max(h, tagH)
+        d = Math.max(d, tagD)
       }
     }
+    // an equation that is a split is amsmath's \gather@split: a \vcenter of a one-row gather, \halign to
+    // \displaywidth, the number in its row: the box is as wide as the line (no short skips, §1203) and its
+    // row has \strut@
+    const split = !align && /^\s*\\begin\{split\}[\s\S]*\\end\{split\}\s*$/.test((el.querySelector('math-field') as (HTMLElement & { value?: string }) | null)?.value ?? '')
+    if (split && !mv) {
+      h = Math.max(f.h, 0.7 * B)
+      d = Math.max(f.d, 0.3 * B)
+    }
     const ecs = getComputedStyle(el)
-    plans.set(el, { el, f, top: rows[0], bottom: rows[rows.length - 1], h, d, align, multline, short: false, mt: parseFloat(ecs.marginTop) || 0, mb: parseFloat(ecs.marginBottom) || 0 })
+    plans.set(el, { el, f, top, bottom, h, d, align: align || split, multline, short: false, noG1, noG2, mt: parseFloat(ecs.marginTop) || 0, mb: parseFloat(ecs.marginBottom) || 0 })
   }
   const mb = (e: Element | null) => (e instanceof HTMLElement ? parseFloat(getComputedStyle(e).marginBottom) || 0 : 0)
   const mt = (e: Element | null) => (e instanceof HTMLElement ? parseFloat(getComputedStyle(e).marginTop) || 0 : 0)
@@ -325,7 +463,7 @@ export function layoutDisplays(root: HTMLElement): boolean {
     if (prevLine && prevP) {
       // §1146: pre_display_size is where the last line's text ends, plus two quads
       P.short = !P.align && !(leqno && P.el.classList.contains('numbered')) && P.f.left > prevLine.right + 2 * prevLine.fs
-      const g1 = P.short ? aboveShort : above
+      const g1 = P.noG1 ? 0 : P.short ? aboveShort : above
       const want = g1 + (P.multline ? jot : 0) + Math.max(B, prevLine.d + P.h + lineskip)
       const now = P.top - prevLine.base
       const M = mb(prevP)
@@ -333,7 +471,7 @@ export function layoutDisplays(root: HTMLElement): boolean {
     } else if (prevD) {
       // a display right after another: an empty paragraph between them, pre_display_size -\maxdimen
       P.short = !P.align && !(leqno && P.el.classList.contains('numbered'))
-      const g1 = P.short ? aboveShort : above
+      const g1 = P.noG1 ? 0 : P.short ? aboveShort : above
       const want = (g2Of.get(prev!) ?? below) + g1 + (P.multline ? jot : 0) + Math.max(B, prevD.d + P.h + lineskip)
       const now = P.top - prevD.bottom
       const M = newMb.get(prev!) ?? 0
@@ -343,7 +481,7 @@ export function layoutDisplays(root: HTMLElement): boolean {
       const now = P.top - P.h - el.getBoundingClientRect().top
       marginTop = above - now
     }
-    const g2 = P.short ? belowShort : below
+    const g2 = P.noG2 ? 0 : P.short ? belowShort : below
     g2Of.set(el, g2)
     // below
     const nextLine = next?.tagName === 'P' ? lineOf(next, false) : null
