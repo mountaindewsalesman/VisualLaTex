@@ -202,10 +202,17 @@ const LatexAttrs = Extension.create({
         },
       },
       {
-        types: ['bulletList', 'orderedList'],
+        types: ['bulletList', 'orderedList', 'blockquote'],
         attributes: {
           // the list began in a paragraph (horizontal mode): no \partopsep around it
           hm: { default: null, renderHTML: (a) => (a.hm ? { 'data-hm': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-hm') ? true : null) },
+        },
+      },
+      {
+        types: ['blockquote'],
+        attributes: {
+          // quote, quotation or verse
+          kind: { default: null, renderHTML: (a) => (a.kind ? { 'data-kind': a.kind } : {}), parseHTML: (el) => el.getAttribute('data-kind') },
         },
       },
       {

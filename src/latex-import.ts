@@ -866,8 +866,10 @@ class Parser {
       case 'quote':
       case 'quotation':
       case 'verse': {
+        const hm = this.inlineBuf.some((n) => n.type !== 'text' || !!n.text!.trim())
         const blocks = this.subBlocks(body, st, null)
-        this.pushBlock({ type: 'blockquote', content: blocks.length ? blocks : [{ type: 'paragraph' }] })
+        const attrs = { ...(base !== 'quote' ? { kind: base } : {}), ...(hm ? { hm: true } : {}) }
+        this.pushBlock({ type: 'blockquote', ...(Object.keys(attrs).length ? { attrs } : {}), content: blocks.length ? blocks : [{ type: 'paragraph' }] })
         return
       }
       case 'verbatim':

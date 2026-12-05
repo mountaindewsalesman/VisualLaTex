@@ -3,6 +3,7 @@ import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { texJustify } from './texbreak'
+import { listGapGlue, readListGlue } from './lists'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -333,6 +334,7 @@ function measureGlue(root: HTMLElement, cg: ClassGlue): Glue[] {
   const out: Glue[] = []
   const p = root.querySelector(':scope > p')
   const spaced = !!p && parseFloat(getComputedStyle(p).marginBottom) > 0
+  const lists = readListGlue(getComputedStyle(root))
   const walk = (parent: Element) => {
     let prev: { el: HTMLElement; bottom: number; mb: number } | null = null
     for (const el of Array.from(parent.children)) {
@@ -348,7 +350,9 @@ function measureGlue(root: HTMLElement, cg: ClassGlue): Glue[] {
         // \\parskip before each paragraph; the parskip package's (paragraphs spaced apart) has plus 2pt,
         // and is a list's \\parsep too
         const ps = el.tagName === 'P' || (spaced && el.tagName === 'LI') ? (spaced ? 2 : 1) * parskip : 0
-        const g = { y: r.top - base, s: gap * s, t: gap * t + ps, sumS: 0, sumT: 0 }
+        // the skips of a list: the class's \topsep, \itemsep, \parsep... with their own stretch and shrink
+        const lg = lists ? listGapGlue(el, prev.el, lists) : null
+        const g = lg && lg[0] > 0 ? { y: r.top - base, s: lg[2] * (gap / lg[0]), t: lg[1] * (gap / lg[0]), sumS: 0, sumT: 0 } : { y: r.top - base, s: gap * s, t: gap * t + ps, sumS: 0, sumT: 0 }
         if (g.s > 0 || g.t > 0) out.push(g)
       }
       if (el.classList.contains('env-block')) {

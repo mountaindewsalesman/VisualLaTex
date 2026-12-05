@@ -269,8 +269,10 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       })
       return `\\begin{${env}}\n${indent(items.join('\n'))}\n\\end{${env}}`
     }
-    case 'blockquote':
-      return `\\begin{quote}\n${indent(blocks(n.content, ctx, settings))}\n\\end{quote}`
+    case 'blockquote': {
+      const env = n.attrs?.kind === 'quotation' || n.attrs?.kind === 'verse' ? String(n.attrs.kind) : 'quote'
+      return `\\begin{${env}}\n${indent(blocks(n.content, ctx, settings))}\n\\end{${env}}`
+    }
     case 'codeBlock': {
       const text = (n.content ?? []).map((t) => t.text ?? '').join('')
       return `\\begin{verbatim}\n${text}\n\\end{verbatim}`

@@ -261,6 +261,9 @@ export function bodyCss(preamble: string): string {
   const indent = lengthSetting(src, 'parindent') ?? (parskipPkg ? '0pt' : amsClass ? '12pt' : size >= 12 ? '1.5em' : size === 11 ? '17pt' : '15pt')
   const skip = lengthSetting(src, 'parskip') ?? (parskipPkg ? '0.5\\baselineskip' : '0pt')
   const ams = /^ams(art|proc|book)$/.test(cls?.[2]?.trim() ?? '')
+  // \parskip in pt (\baselineskip: 12/13/14pt in amsart, 12/13.6/14.5pt in the standard classes)
+  const blPt = ams ? (size >= 12 ? 14 : size === 11 ? 13 : 12) : size >= 12 ? 14.5 : size === 11 ? 13.6 : 12
+  const skipPt = skip.includes('baselineskip') ? (parseLength(skip, 1).px / 1.2) * blPt : parseLength(skip, fontPx).px / (96 / 72.27)
   // \\baselineskip: 12/13.6/14.5pt in the standard classes, 12/13/14pt in amsart
   const lh = ams ? (size >= 12 ? 14 / 12 : size === 11 ? 13 / 10.95 : 1.2) : size >= 12 ? 14.5 / 12 : size === 11 ? 13.6 / 10.95 : 1.2
   // amsthm unboxes a theorem head into the paragraph: its spaces and \\thm@headsep (5pt plus1pt minus1pt) stretch
@@ -283,7 +286,7 @@ export function bodyCss(preamble: string): string {
     `${S} .math-display { margin: ${ams ? '0.45em' : '0.6em'} 0; padding-top: 0; padding-bottom: 0; }`,
     `${S} .math-display.short-above { margin-top: ${ams ? '-0.25em' : '-0.24em'}; }`,
     // itemize / enumerate / description: margins, labels and skips of the class (lists.ts)
-    ...listCss(S, ams, size),
+    ...listCss(S, ams, size, { nat: skipPt, plus: parskipPkg ? 2 : 0, pkg: parskipPkg }),
   ]
   const std = /^(article|report|book|extarticle|extreport)$/.test(cls?.[2]?.trim() ?? '')
   // \footnotesize and its baselineskip (8/9.5, 9/11, 10/12 pt)
