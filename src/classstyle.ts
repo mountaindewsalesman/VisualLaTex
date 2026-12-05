@@ -268,7 +268,17 @@ export function bodyCss(preamble: string): string {
   const lh = ams ? (size >= 12 ? 14 / 12 : size === 11 ? 13 / 10.95 : 1.2) : size >= 12 ? 14.5 / 12 : size === 11 ? 13.6 / 10.95 : 1.2
   // amsthm unboxes a theorem head into the paragraph: its spaces and \\thm@headsep (5pt plus1pt minus1pt) stretch
   const amsthm = amsClass || /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bamsthm\b/.test(src)
+  // the display skips in TeX points (display.ts): \\abovedisplayskip, \\abovedisplayshortskip, \\belowdisplayskip,
+  // \\belowdisplayshortskip, \\jot and \\baselineskip. size1x.clo: 10/0/10/6pt, 11/0/11/6.5pt, 12/0/12/6.5pt and
+  // \\jot 3pt; amsart's \\@adjustvertspacing: \\medskipamount (.35\\baselineskip) above and below, 0 for the short
+  // skip above, \\smallskipamount (.175\\baselineskip) for the short skip below, \\jot a quarter \\baselineskip
+  // equation numbers on the left: amsart's default (its reqno option puts them right), the leqno option elsewhere
+  const opts = (cls?.[1] ?? '').split(',').map((o) => o.trim())
+  const leqno = opts.includes('leqno') || (ams && !opts.includes('reqno'))
+  const B = ams ? (size >= 12 ? 14 : size === 11 ? 13 : 12) : size >= 12 ? 14.5 : size === 11 ? 13.6 : 12
+  const dsk = ams ? [0.35 * B, 0, 0.35 * B, 0.175 * B, B / 4] : size >= 12 ? [12, 0, 12, 6.5, 3] : size === 11 ? [11, 0, 11, 6.5, 3] : [10, 0, 10, 6, 3]
   const r = [
+    `#pages { --tex-display: ${[...dsk, B].map((x) => Math.round(x * 1000) / 1000).join(' ')}; --tex-leqno: ${leqno ? 1 : 0}; }`,
     // --tex-glue: the class's vertical glue and penalties, for page breaking (pages.ts)
     `#pages { --amsthm: ${amsthm ? 1 : 0}; --tex-glue: ${ams ? 'ams' : 'std'}; --parindent: ${toCss(indent)}; --centersep: ${size >= 12 ? 13 : size === 11 ? 12 : 10}; --intextsep: ${size >= 12 ? 14 : 12}; }`,
     `${S} :is(td, th) > p { margin: 0; text-indent: 0; min-height: 0; }`,

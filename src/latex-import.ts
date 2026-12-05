@@ -805,12 +805,18 @@ class Parser {
     const base = env.replace(/\*$/, '')
     if (MATH_ENVS.has(env)) {
       const label = /\\label\{([^}]*)\}/.exec(body)?.[1]
-      let tex = body.replace(/\\label\{[^}]*\}/g, '').replace(/\\nonumber|\\notag/g, '').trim()
+      // in the amsmath alignments each row is numbered unless it says \\notag or \\nonumber: those stay (display.ts reads them)
+      const rowNumbers = ['align', 'gather', 'flalign', 'alignat', 'eqnarray'].includes(base)
+      let tex = body.replace(/\\label\{[^}]*\}/g, '')
+      if (!rowNumbers) tex = tex.replace(/\\nonumber|\\notag/g, '')
+      tex = tex.trim()
       if (base === 'align' || base === 'eqnarray' || base === 'flalign' || base === 'alignat') tex = `\\begin{aligned}${tex}\\end{aligned}`
       else if (base === 'gather') tex = `\\begin{gathered}${tex}\\end{gathered}`
       else if (base === 'multline') tex = `\\begin{gathered}${tex}\\end{gathered}`
+      // the amsmath alignments are set by TeX's rules for display alignments (display.ts): keep which one it was
+      const multi = ['align', 'gather', 'multline', 'flalign', 'alignat', 'eqnarray'].includes(base) ? { env: base } : {}
       if (inlineOnly) this.inlineBuf.push({ type: 'mathInline', attrs: { latex: tex } })
-      else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex, numbered: !env.endsWith('*') && base !== 'displaymath', ...(label ? { label } : {}) } })
+      else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex, numbered: !env.endsWith('*') && base !== 'displaymath', ...(label ? { label } : {}), ...multi } })
       return
     }
     if (RAW_ENVS.has(env) || RAW_ENVS.has(base)) {

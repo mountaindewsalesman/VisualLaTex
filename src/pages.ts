@@ -5,6 +5,7 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { texJustify } from './texbreak'
 import { floatSpec, syncFigures } from './figure'
 import { FloatPlacer, floatParams, type Flt } from './floats'
+import { layoutDisplays } from './display'
 import { listGapGlue, readListGlue } from './lists'
 
 declare module '@tiptap/core' {
@@ -621,7 +622,7 @@ export function createPagination(opts: {
     const counter = { n: 0 }
     syncFigures(view)
     opts.container.classList.add('measuring')
-    markShortDisplays(opts.container)
+    if (!layoutDisplays(opts.container)) markShortDisplays(opts.container)
     const items: Item[] = []
     const floats: FloatBox[] = []
     // the body's size: the float parameters of 10, 11 and 12pt, the depth of a line

@@ -22,6 +22,10 @@ const MACROS: Record<string, string> = Object.fromEntries(
 const m1 = (def: string) => ({ def, args: 1 })
 const m2 = (def: string) => ({ def, args: 2 })
 export const PACKAGE_MACROS: Record<string, string | { def: string; args: number }> = {
+  // the rows of amsmath's alignments: their equation numbers are drawn beside the formula (display.ts)
+  notag: '',
+  nonumber: '',
+  tag: m1(''),
   // amsmath dots (\dots picks its form from context; low dots are the common case)
   dots: '\\ldots',
   dotsc: '\\ldots',
@@ -508,6 +512,7 @@ function makeMathView(display: boolean) {
     let numBtn: HTMLButtonElement | null = null
     if (display) {
       dom.classList.toggle('numbered', !!node.attrs.numbered)
+      if (node.attrs.env) dom.dataset.env = node.attrs.env
       numBtn = document.createElement('button')
       numBtn.className = 'eq-num-toggle'
       numBtn.title = 'Toggle equation number'
@@ -739,7 +744,11 @@ function makeMathView(display: boolean) {
           } else split.measure()
           split.setGap(gapOf(decos))
         }
-        if (display) dom.classList.toggle('numbered', !!n.attrs.numbered)
+        if (display) {
+          dom.classList.toggle('numbered', !!n.attrs.numbered)
+          if (n.attrs.env) dom.dataset.env = n.attrs.env
+          else delete dom.dataset.env
+        }
         return true
       },
       selectNode() {
@@ -816,7 +825,8 @@ export const MathDisplay = Node.create({
   // handle on the left makes it draggable on demand.
   draggable: false,
   addAttributes() {
-    return { latex: { default: '' }, numbered: { default: false }, label: { default: null } }
+    // env: the amsmath environment it came from (align, gather, multline...), null for \\[ \\] and equation
+    return { latex: { default: '' }, numbered: { default: false }, label: { default: null }, env: { default: null } }
   },
   parseHTML() {
     return [
@@ -825,6 +835,7 @@ export const MathDisplay = Node.create({
         getAttrs: (el) => ({
           latex: (el as HTMLElement).getAttribute('data-latex') ?? '',
           numbered: (el as HTMLElement).hasAttribute('data-numbered'),
+          env: (el as HTMLElement).getAttribute('data-env') || null,
         }),
       },
     ]
@@ -836,6 +847,7 @@ export const MathDisplay = Node.create({
         'data-math-display': '',
         'data-latex': node.attrs.latex,
         ...(node.attrs.numbered ? { 'data-numbered': '' } : {}),
+        ...(node.attrs.env ? { 'data-env': node.attrs.env } : {}),
       }),
       `\\[${node.attrs.latex}\\]`,
     ]
