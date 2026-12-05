@@ -86,6 +86,8 @@ interface Break {
   top?: number
   /** a break before a block inside a container (an environment, a list) rather than a top-level one */
   nested?: boolean
+  /** a break inside a paragraph before part `piece` of the inline formula at pos, which is broken across lines */
+  piece?: number
 }
 
 /** blocks whose children (paragraphs, displays, lists) can be set on different pages, as LaTeX does */
@@ -120,15 +122,17 @@ interface Item {
  * The document position where the visual line starting at clientTop begins, found by a
  * binary search over the paragraph's characters and inline atoms (works off-screen too).
  */
-function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number {
-  type U = { node: globalThis.Node; off: number; atom?: HTMLElement }
+function lineStart(view: EditorView, el: HTMLElement, clientTop: number): { pos: number; piece: number } {
+  /** piece: the part of an inline formula broken across lines (texbreak.ts), drawn by atom */
+  type U = { node: globalThis.Node; off: number; atom?: HTMLElement; piece?: number }
   const units: U[] = []
   const walk = (n: globalThis.Node) => {
     for (const c of Array.from(n.childNodes)) {
       if (c.nodeType === 3) for (let k = 0; k < (c.textContent ?? '').length; k++) units.push({ node: c, off: k })
       else if (c instanceof HTMLElement) {
         if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap') || c.classList.contains('tex-br')) continue
-        if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
+        if (c.classList.contains('tex-split') && !c.classList.contains('editing')) c.querySelectorAll<HTMLElement>(':scope > .ml-piece').forEach((p, k) => units.push({ node: c, off: 0, atom: p, piece: k }))
+        else if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
         else walk(c)
       }
     }
@@ -159,12 +163,13 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number
   // would print at the start of the next page's first line and push it down
   while (lo < units.length && !units[lo].atom && /\s/.test(units[lo].node.textContent![units[lo].off])) lo++
   const u = units[lo]
-  if (!u) return -1
+  if (!u) return { pos: -1, piece: 0 }
   try {
-    if (u.atom) return view.posAtDOM(u.atom.parentNode!, Array.prototype.indexOf.call(u.atom.parentNode!.childNodes, u.atom))
-    return view.posAtDOM(u.node, u.off)
+    const atom = u.piece !== undefined ? (u.node as HTMLElement) : u.atom
+    if (atom) return { pos: view.posAtDOM(atom.parentNode!, Array.prototype.indexOf.call(atom.parentNode!.childNodes, atom)), piece: u.piece ?? 0 }
+    return { pos: view.posAtDOM(u.node, u.off), piece: 0 }
   } catch {
-    return -1
+    return { pos: -1, piece: 0 }
   }
 }
 
@@ -723,7 +728,7 @@ export function createPagination(opts: {
     function splitLines(v: EditorView, it: Piece, off: number, k: number, own: number, penBefore: number, penAfter: number, lastLine = false): { shift: number; page: number } | null {
       opts.container.classList.add('measuring')
       const lines = lineBoxes(it.el, v.dom)
-      const found = lines.map((ln) => ({ pos: lineStart(v, it.el, ln.clientTop), top: ln.top }))
+      const found = lines.map((ln) => ({ ...lineStart(v, it.el, ln.clientTop), top: ln.top }))
       opts.container.classList.remove('measuring')
       // a text box reaches the face's descent (Latin Modern's hhea: 0.29em) below the baseline
       const depth = 0.29 * (parseFloat(getComputedStyle(it.el).fontSize) || 0)
@@ -742,12 +747,12 @@ export function createPagination(opts: {
         endAt(lines[j - 1].bottom + off + shift)
         const pageEnd = (page + 1) * pitch - g.gap
         const gap = contentTop(page + 1) - y
-        pieces.push({ pos: found[j].pos, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1), top: Math.round((contentTop(page + 1) - (page + 1) * pitch) * 100) / 100 })
+        pieces.push({ pos: found[j].pos, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1), top: Math.round((contentTop(page + 1) - (page + 1) * pitch) * 100) / 100, ...(found[j].piece ? { piece: found[j].piece } : {}) })
         shift += gap
         page += 1
         startPage(page, lines[j].top)
       }
-      const valid = (j: number) => found[j].pos > it.pos + 1 && found[j].pos < it.pos + it.node.nodeSize - 1
+      const valid = (j: number) => (found[j].pos > it.pos + 1 || (found[j].piece > 0 && found[j].pos > it.pos)) && found[j].pos < it.pos + it.node.nodeSize - 1
       if (lastLine) {
         if (!valid(n - 1)) return null
         breakBefore(n - 1)
@@ -882,7 +887,7 @@ export function createPagination(opts: {
 
     const same =
       breaks.length === current.length &&
-      breaks.every((b, i) => b.pos === current[i].pos && Math.abs(b.margin - current[i].margin) < 0.6 && Math.abs((b.gap ?? 0) - (current[i].gap ?? 0)) < 0.6)
+      breaks.every((b, i) => b.pos === current[i].pos && b.piece === current[i].piece && Math.abs(b.margin - current[i].margin) < 0.6 && Math.abs((b.gap ?? 0) - (current[i].gap ?? 0)) < 0.6)
     if (!same) {
       current = breaks
       view.dispatch(view.state.tr.setMeta(key, breaks).setMeta('addToHistory', false))
@@ -907,6 +912,13 @@ export function createPagination(opts: {
             state.doc,
             meta
               .map((b) => {
+                if (b.gap !== undefined && b.piece) {
+                  // the line starts inside an inline formula broken across lines: its node view puts the gap before that part
+                  const { gap, fill = 0, top = 0, piece } = b
+                  const node = state.doc.nodeAt(b.pos)
+                  if (!node) return null
+                  return Decoration.node(b.pos, b.pos + node.nodeSize, {}, { pageGap: { piece, key: `${gap}-${fill}-${top}`, build: () => pageGap(gap, fill, top) } })
+                }
                 if (b.gap !== undefined) {
                   const { gap, fill = 0, top = 0 } = b
                   return Decoration.widget(b.pos, () => pageGap(gap, fill, top), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}-${top}` })

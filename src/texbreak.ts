@@ -80,18 +80,23 @@ export function hyphenPoints(word: string): number[] {
 
 export type Item =
   /** cw: the width the browser draws the box at, when it is not TeX's */
-  | { k: 'box'; w: number; cw?: number }
-  /** glue: natural width, stretch, shrink; fil = infinite stretch; pos = the space character in the document */
-  | { k: 'glue'; w: number; y: number; z: number; fil?: boolean; pos?: number; adv?: number; nobreak?: boolean; carry?: boolean; math?: MathGlue }
-  /** penalty: w = width added at a break (the hyphen); f = flagged (a discretionary); hy = only in the second pass */
-  | { k: 'pen'; w: number; p: number; f?: boolean; hy?: boolean; pos?: number; final?: boolean }
+  /** ms: a piece of an inline formula (between the places TeX may break it) */
+  | { k: 'box'; w: number; cw?: number; ms?: MathSeg }
+  /** glue: natural width, stretch, shrink; fil = infinite stretch; pos = the space character in the document; cw: drawn width */
+  | { k: 'glue'; w: number; y: number; z: number; fil?: boolean; pos?: number; adv?: number; nobreak?: boolean; carry?: boolean; cw?: number }
+  /** penalty: w = width added at a break (the hyphen); f = flagged (a discretionary); hy = only in the second pass; mb: after an operator of a formula */
+  | { k: 'pen'; w: number; p: number; f?: boolean; hy?: boolean; pos?: number; final?: boolean; mb?: MathBreak }
 
-/** the stretchable glue of an inline formula: its \\medmuskips and \\thickmuskips (mu: px) and the formula's position */
-export interface MathGlue {
+/** a piece of an inline formula: the formula's position and the px of 1mu (its glue stretches with the line the piece is on) */
+export interface MathSeg {
   pos: number
-  med: number
-  thick: number
   mu: number
+}
+
+/** a place TeX may break an inline formula: after the top-level binary operator or relation drawn by child `cut` of MathLive's .ML__base */
+export interface MathBreak {
+  pos: number
+  cut: number
 }
 
 export interface Params {
@@ -103,6 +108,8 @@ export interface Params {
   adjdemerits: number
   doublehyphendemerits: number
   finalhyphendemerits: number
+  binoppenalty: number
+  relpenalty: number
 }
 
 /** LaTeX's defaults (latex.ltx, plain.tex) */
@@ -115,6 +122,8 @@ export const LATEX_PARAMS: Params = {
   adjdemerits: 10000,
   doublehyphendemerits: 10000,
   finalhyphendemerits: 5000,
+  binoppenalty: 700,
+  relpenalty: 500,
 }
 
 const INF_BAD = 10000
@@ -726,17 +735,27 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
     const d = view.nodeDOM(at) as HTMLElement | null
     if (!d || !(d instanceof HTMLElement)) return
     const cs = getComputedStyle(d)
-    const w = d.getBoundingClientRect().width + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0)
     if (child.type.name === 'mathInline') {
-      const m = inlineMath(d, at, parseFloat(getComputedStyle(el).fontSize))
+      // a formula being edited is drawn whole (TeX could break it, the math field cannot)
+      const m = inlineMath(d, parseFloat(getComputedStyle(el).fontSize), !d.classList.contains('editing'))
       if (m) {
-        items.push({ k: 'box', w: m.w, cw: w - m.drawn + m.nominal })
-        // TeX's list: the formula with its glue, then math-off (a zero box, so the space after it can still break)
-        if (m.glue) items.push({ k: 'glue', w: 0, y: m.y, z: m.z, nobreak: true, math: m.glue }, { k: 'box', w: 0 })
+        // TeX's list: the formula's pieces with their glue, \binoppenalty or \relpenalty after an operator at
+        // its top level (where a break discards the glue after it), then math-off (a zero box, so the space
+        // after the formula can still break)
+        for (const s of m.segs) {
+          items.push({ k: 'box', w: s.w, cw: s.cw, ms: { pos: at, mu: m.mu } })
+          if (s.y || s.z) items.push({ k: 'glue', w: 0, y: s.y, z: s.z, nobreak: true })
+          if (s.op) {
+            items.push({ k: 'pen', w: 0, p: s.op.rel ? LATEX_PARAMS.relpenalty : LATEX_PARAMS.binoppenalty, mb: { pos: at, cut: s.op.cut } })
+            items.push({ k: 'glue', w: s.op.w, cw: s.op.cw, y: s.op.y, z: s.op.z, nobreak: true })
+          }
+        }
+        if (items[items.length - 1].k !== 'box' || m.segs.length > 1) items.push({ k: 'box', w: 0 })
         b.sf = 1000
         return
       }
     }
+    const w = d.getBoundingClientRect().width + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0)
     items.push(d.matches('.thm-head') || d.querySelector(':scope > .thm-head') ? { k: 'box', w: w + texCorrection(d), cw: w } : { k: 'box', w })
     // \footnote keeps the space factor of what precedes it; math sets 1000
     if (child.type.name !== 'footnote') b.sf = 1000
@@ -771,7 +790,7 @@ function cmr(pt: number) {
 }
 
 /**
- * An inline formula as TeX sets it in a paragraph (TeX: The Program §719ff, §766).
+ * An inline formula as TeX sets it in a paragraph (TeX: The Program §719ff, §761ff).
  *
  * Width: MathLive draws every style with the 10pt design of the cm fonts, scaled (scripts at 70% and 50%),
  * where TeX uses the design size nearest to each style's size (cmr12 at 12pt, cmr7 for a script at 10pt,
@@ -781,55 +800,105 @@ function cmr(pt: number) {
  * Glue: 4mu plus 2mu minus 4mu on each side of a binary operator and 5mu plus 5mu around a relation at
  * the formula's top level, 18mu being the quad of the math symbols font (the formula's font size).
  *
- * w: TeX's width (natural glue); drawn: what the glue spans are drawn at now (with any stretch the page
- * set); nominal: what MathLive draws them at unstretched.
+ * Breaks (§761, §767): after a binary operator or a relation at the top level, unless it ends the formula
+ * or a relation follows it, TeX puts \binoppenalty or \relpenalty, where the line may break; the glue
+ * after the operator is then discarded. MathLive draws a top-level operator as a child of .ML__base between
+ * two spacer spans of its kind, so the formula is cut into pieces there (when `breakable`).
+ *
+ * Each piece: w, TeX's width (natural glue); cw, what the browser draws it at with the glue unstretched;
+ * y, z: the stretch and shrink of its glue. op: the operator ending it and the glue after that.
  */
-function inlineMath(d: HTMLElement, pos: number, textPx: number) {
-  const latex = d.querySelector('math-field')?.shadowRoot?.querySelector('.ML__latex')
+function inlineMath(d: HTMLElement, textPx: number, breakable: boolean) {
+  const mf = d.querySelector('math-field')
+  const latex = mf?.shadowRoot?.querySelector('.ML__latex')
   const base = latex?.querySelector('.ML__base')
-  if (!latex || !base) return null
-  let med = 0
-  let thick = 0
-  let drawn = 0
-  for (const c of base.children) {
-    const st = c.getAttribute('style')
-    if (st !== MED_SKIP && st !== THICK_SKIP) continue
-    if (st === MED_SKIP) med++
-    else thick++
-    drawn += c.getBoundingClientRect().width
-  }
+  if (!mf || !latex || !base) return null
   const em = parseFloat(getComputedStyle(base).fontSize)
   const mu = em / 18
   // the glyphs: TeX's widths for MathLive's
   const sizes = mathSizes((textPx * 72.27) / 96)
   ctx ??= document.createElement('canvas').getContext('2d')!
+  const fixOf = (el: Element) => {
+    let fix = 0
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const t = n.textContent ?? ''
+      const host = n.parentElement
+      if (!t.trim() || !host) continue
+      const cs = getComputedStyle(host)
+      const fs = parseFloat(cs.fontSize)
+      const pt = sizes[fs > 0.85 * em ? 0 : fs > 0.6 * em ? 1 : 2]
+      const px = (pt * 96) / 72.27
+      const name = cmr(pt)
+      ctx!.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+      const adv = ctx!.measureText(t).width
+      const tfm = host.classList.contains('ML__cmr') ? tfmWidth(name, px, t) : null
+      // math italic (cmmi) has the designs cmr has; the symbol fonts (cmsy, cmex) none above 10pt
+      const design = host.classList.contains('ML__mathit') ? name : cmr(Math.min(pt, 10))
+      fix += (tfm ?? (adv * px * TFM_CHARS[design].w[50]) / (fs * TFM_CHARS.cmr10.w[50])) - adv
+    }
+    return fix
+  }
+  const L = latex.getBoundingClientRect()
+  const kids = Array.from(base.children)
+  // 1: a \medmuskip spacer, 2: a \thickmuskip one
+  const kind = kids.map((c) => {
+    const st = c.getAttribute('style')
+    return st === MED_SKIP ? 1 : st === THICK_SKIP ? 2 : 0
+  })
+  const cuts = new Set<number>()
+  if (breakable) {
+    for (let i = 1; i + 2 < kids.length; i++) {
+      if (!kind[i] && kind[i - 1] && kind[i - 1] === kind[i + 1] && !kind[i + 2] && !kids[i + 2].classList.contains('ML__caret')) cuts.add(i)
+    }
+  }
+  type Op = { cut: number; rel: boolean; w: number; cw: number; y: number; z: number }
+  const segs: { w: number; cw: number; y: number; z: number; op: Op | null }[] = []
+  let start = 0
+  let drawn = 0
+  let med = 0
+  let thick = 0
   let fix = 0
-  const walk = document.createTreeWalker(base, NodeFilter.SHOW_TEXT)
-  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-    const t = n.textContent ?? ''
-    const host = n.parentElement
-    if (!t.trim() || !host) continue
-    const cs = getComputedStyle(host)
-    const fs = parseFloat(cs.fontSize)
-    const pt = sizes[fs > 0.85 * em ? 0 : fs > 0.6 * em ? 1 : 2]
-    const px = (pt * 96) / 72.27
-    const name = cmr(pt)
-    ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
-    const adv = ctx.measureText(t).width
-    const tfm = host.classList.contains('ML__cmr') ? tfmWidth(name, px, t) : null
-    // math italic (cmmi) has the designs cmr has; the symbol fonts (cmsy, cmex) none above 10pt
-    const design = host.classList.contains('ML__mathit') ? name : cmr(Math.min(pt, 10))
-    fix += (tfm ?? (adv * px * TFM_CHARS[design].w[50]) / (fs * TFM_CHARS.cmr10.w[50])) - adv
+  const close = (end: number, op: Op | null) => {
+    const span = end - start - drawn
+    segs.push({
+      w: span + (med * 4 + thick * 5) * mu + fix,
+      cw: span + (med * 0.23 + thick * 0.28) * em,
+      y: (med * 2 + thick * 5) * mu,
+      z: med * 4 * mu,
+      op,
+    })
+    drawn = med = thick = fix = 0
   }
-  const nominal = (med * 0.23 + thick * 0.28) * em
-  return {
-    w: latex.getBoundingClientRect().width - drawn + (med * 4 + thick * 5) * mu + fix,
-    drawn,
-    nominal,
-    y: (med * 2 + thick * 5) * mu,
-    z: med * 4 * mu,
-    glue: med || thick ? { pos, med, thick, mu } : null,
+  for (let i = 0; i < kids.length; i++) {
+    const c = kids[i]
+    if (kind[i]) {
+      if (cuts.has(i - 1)) continue // the glue after an operator where the formula may break
+      drawn += c.getBoundingClientRect().width
+      if (kind[i] === 1) med++
+      else thick++
+      continue
+    }
+    fix += fixOf(c)
+    // a subscript without a superscript goes right after the nucleus, without its italic correction (§756),
+    // which MathLive draws as the nucleus's right margin
+    const prev = kids[i - 1] as HTMLElement | undefined
+    if (c.classList.contains('ML__msubsup') && prev && !kind[i - 1] && prev.style.marginRight) {
+      // the scripts' rows: a subscript is shifted down from MathLive's 3em strut (top above -3em), a superscript up
+      const rows = Array.from(c.querySelectorAll<HTMLElement>(':scope > .ML__vlist-t > .ML__vlist-r > .ML__vlist > span'), (r) => parseFloat(r.style.top))
+      if (rows.length && rows.every((t) => t > -3)) fix -= parseFloat(getComputedStyle(prev).marginRight) || 0
+    }
+    if (cuts.has(i)) {
+      const rel = kind[i + 1] === 2
+      close(c.getBoundingClientRect().right - L.left, { cut: i, rel, w: (rel ? 5 : 4) * mu, cw: (rel ? 0.28 : 0.23) * em, y: (rel ? 5 : 2) * mu, z: rel ? 0 : 4 * mu })
+      start = kids[i + 2].getBoundingClientRect().left - L.left
+    }
   }
+  close(L.width, null)
+  // the math field's box beyond what it draws (its minimum width) and the margins of the formula's element
+  const ds = getComputedStyle(d)
+  segs[segs.length - 1].cw += mf.getBoundingClientRect().width - L.width + (parseFloat(ds.marginLeft) || 0) + (parseFloat(ds.marginRight) || 0)
+  return { segs, mu }
 }
 
 /**
@@ -854,6 +923,8 @@ interface Rel {
   ws: { at: number; px: number }[]
   /** inline formulas whose glue is set: what each \\medmuskip and \\thickmuskip gains (px, <0: loses) */
   mg: { at: number; med: number; thick: number }[]
+  /** inline formulas broken across lines: the children of .ML__base they are broken after, and the glue of each part */
+  ms: { at: number; cuts: number[]; parts: { med: number; thick: number }[] }[]
 }
 
 const SAFETY = 0.25 // px left free at the end of a line so rounding never wraps the last word
@@ -861,7 +932,9 @@ const SAFETY = 0.25 // px left free at the end of a line so rounding never wraps
 function decorate(items: Item[], width: number, base: number): Rel | null {
   const res = breakParagraph(items, width)
   if (!res) return null
-  const out: Rel = { br: [], ws: [], mg: [] }
+  const out: Rel = { br: [], ws: [], mg: [], ms: [] }
+  /** the inline formulas by position: the operators they are broken after and the glue of each part */
+  const formulas = new Map<number, { cuts: number[]; parts: { med: number; thick: number }[] }>()
   for (const line of res.lines) {
     const end = items[line.end]
     // the glue is set against a width a hair short of \hsize (rounding must never push a word over)
@@ -873,7 +946,7 @@ function decorate(items: Item[], width: number, base: number): Rel | null {
       const it = items[i]
       if (it.k === 'pen') continue
       // the browser draws the words a hair off TeX's widths (it rounds advances): fill the line as drawn
-      L += it.k === 'box' && it.cw !== undefined ? it.cw : it.w
+      L += it.cw !== undefined ? it.cw : it.w
       if (it.k === 'glue') {
         if (it.fil) F++
         else Y += it.y
@@ -900,15 +973,18 @@ function decorate(items: Item[], width: number, base: number): Rel | null {
         }
       }
     }
-    for (let i = line.start; i < line.end; i++) {
-      const g = items[i]
-      if (g.k !== 'glue' || !g.math || short.fil) continue
-      const m = g.math
-      const r = short.ratio * short.sign
-      const med = r > 0 ? r * 2 * m.mu : r * 4 * m.mu
-      const thick = r > 0 ? r * 5 * m.mu : 0
-      if (Math.abs(med) > 0.001 || Math.abs(thick) > 0.001) out.mg.push({ at: m.pos - base, med: Math.round(med * 1000) / 1000, thick: Math.round(thick * 1000) / 1000 })
+    // the glue of inline formulas: what each \\medmuskip and \\thickmuskip of the pieces on this line gains or loses
+    const r = short.fil ? 0 : short.ratio * short.sign
+    for (let i = line.start; i <= line.end; i++) {
+      const it = items[i]
+      if (it.k !== 'box' || !it.ms) continue
+      const f = formulas.get(it.ms.pos) ?? { cuts: [], parts: [] }
+      formulas.set(it.ms.pos, f)
+      if (f.parts.length === f.cuts.length + 1) continue // a piece of a part we have
+      const mu = it.ms.mu
+      f.parts.push({ med: Math.round((r > 0 ? r * 2 * mu : r * 4 * mu) * 1000) / 1000, thick: Math.round((r > 0 ? r * 5 * mu : 0) * 1000) / 1000 })
     }
+    if (end.k === 'pen' && end.mb) formulas.get(end.mb.pos)?.cuts.push(end.mb.cut)
     for (const [i, w] of set) {
       const g = items[i] as Extract<Item, { k: 'glue' }>
       if (g.pos === undefined) continue
@@ -917,6 +993,10 @@ function decorate(items: Item[], width: number, base: number): Rel | null {
     }
     if (end.k === 'glue' && end.pos !== undefined) out.br.push({ at: end.pos + 1 - base, hy: false })
     else if (end.k === 'pen' && end.pos !== undefined) out.br.push({ at: end.pos - base, hy: !!end.hy })
+  }
+  for (const [pos, f] of formulas) {
+    if (f.cuts.length) out.ms.push({ at: pos - base, cuts: f.cuts, parts: f.parts })
+    else if (Math.abs(f.parts[0].med) > 0.001 || Math.abs(f.parts[0].thick) > 0.001) out.mg.push({ at: pos - base, ...f.parts[0] })
   }
   return out
 }
@@ -1027,7 +1107,9 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
     if (cs.textAlign !== 'justify') return false
     // the exact content width (clientWidth rounds to whole pixels)
     const width = contentWidth(cs)
-    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.textTransform}|${fontGeneration}`
+    // a formula being edited is not broken
+    const editing = Array.prototype.findIndex.call(el.querySelectorAll('.math-inline'), (m: Element) => m.classList.contains('editing'))
+    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.textTransform}|${fontGeneration}|${editing}`
     let c = cache.get(node)
     if (!c || c.key !== k) {
       const items = paragraphItems(view, node, pos, el)
@@ -1047,6 +1129,10 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
           { side: -2, key: `tb${b.hy ? 'h' : ''}${at}`, ignoreSelection: true },
         ),
       )
+    }
+    for (const m of c.rel.ms) {
+      const split = JSON.stringify({ cuts: m.cuts, parts: m.parts })
+      decos.push(Decoration.node(pos + m.at, pos + m.at + 1, { 'data-tex-split': m.cuts.join(' ') }, { texSplit: split }))
     }
     for (const m of c.rel.mg) decos.push(Decoration.node(pos + m.at, pos + m.at + 1, { style: `--tex-med:${m.med}px;--tex-thick:${m.thick}px` }))
     for (const w of c.rel.ws) decos.push(Decoration.inline(pos + w.at, pos + w.at + 1, { style: `word-spacing:${w.px}px` }))
@@ -1098,6 +1184,12 @@ export const TexBreak = Extension.create({
           fontsLoaded = again
           const ro = new ResizeObserver(() => schedule(view))
           ro.observe(view.dom)
+          // an inline formula is broken across lines except while it is edited
+          const refocus = (e: Event) => {
+            if ((e.target as Element | null)?.closest?.('.math-inline')) schedule(view)
+          }
+          view.dom.addEventListener('focusin', refocus)
+          view.dom.addEventListener('focusout', refocus)
           schedule(view)
           return {
             update: (v) => schedule(v),
@@ -1105,6 +1197,8 @@ export const TexBreak = Extension.create({
               document.fonts?.removeEventListener('loadingdone', again)
               if (fontsLoaded === again) fontsLoaded = null
               ro.disconnect()
+              view.dom.removeEventListener('focusin', refocus)
+              view.dom.removeEventListener('focusout', refocus)
             },
           }
         },
