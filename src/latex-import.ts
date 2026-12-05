@@ -542,7 +542,7 @@ class Parser {
             this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'author' }, content: this.inline(this.meta.author.replace(/\s*\\and\b\s*/g, ' \\qquad '), {}) })
           if (this.meta.date !== undefined && this.meta.date.trim() !== '')
             this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'date' }, content: this.inline(this.meta.date, {}) })
-          else if (this.meta.date === undefined)
+          else if (this.meta.date === undefined && !amsDate)
             this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'date' }, content: [{ type: 'rawInline', attrs: { latex: '\\today' } }] })
           const abs = this.meta.abstract
           if (abs && this.blocks.includes(abs)) {
@@ -898,6 +898,8 @@ let resolveImage: Resolver = () => null
 let macroNames = new Set<string>()
 let theoremCmds = new Set<string>()
 let amsthm = false
+/** amsart and amsproc print no date unless \\date gives one (the standard classes default to \\today) */
+let amsDate = false
 let macroArity = new Map<string, number>()
 let resolveInput: (name: string) => string = (n) => (/\.[a-z]+$/i.test(n) ? n : `${n}.tex`)
 
@@ -974,6 +976,7 @@ export function fromLatex(source: string, opts: ImportOptions = {}): ImportResul
   macroNames = new Set()
   macroArity = new Map()
   theoremCmds = new Set(Object.keys(parseTheorems(`${opts.mainPreamble ?? ''}\n${head}`)))
+  amsDate = /\\documentclass\s*(\[[^\]]*\])?\s*\{ams(art|proc)\}/.test(`${opts.mainPreamble ?? ''}\n${head}`)
   amsthm = /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bamsthm\b|\\documentclass\s*(\[[^\]]*\])?\s*\{ams(art|proc|book)\}/.test(`${opts.mainPreamble ?? ''}\n${head}`)
   for (const pre of [opts.mainPreamble ?? '', head]) {
     for (const m of stripComments(pre).matchAll(/\\(?:re)?newcommand\*?\s*\{?\\([a-zA-Z]+)\}?\s*(?:\[(\d)\])?/g)) {

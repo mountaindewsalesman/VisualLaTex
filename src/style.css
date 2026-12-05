@@ -263,6 +263,11 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 6px 18px rgba(30, 40, 70, 0.08);
 }
+.running-head { position: absolute; height: 1.2em; line-height: 1.2; text-transform: uppercase; color: #000; white-space: nowrap; }
+.running-head > span { position: absolute; top: 0; }
+.running-head .rh-left { left: 0; }
+.running-head .rh-right { right: 0; }
+.running-head .rh-center { left: 0; right: 0; text-align: center; }
 .page-number {
   position: absolute; left: 0; right: 0; bottom: 48px; text-align: center; font-size: 1em; color: #000;
 }
@@ -661,7 +666,11 @@ body.files-open #files-panel { display: flex; }
 .env-tag:hover { color: #2f5bd3; }
 .env-block.theorem:not(.upright) > .env-body { font-style: italic; }
 .env-body > :first-child { margin-top: 0.15em; }
-.env-block.proof > .env-body > :last-child::after { content: '∎'; float: right; font-style: normal; }
+/* amsthm's \qedsymbol, \openbox: a .6em by .675em box of 0.4pt rules, centred in .77778em, at the end of the line */
+.env-block.proof > .env-body > :last-child::after {
+  content: ''; float: right; display: inline-block; box-sizing: border-box; width: 0.6em; height: 0.675em;
+  margin: calc(0.5lh + 0.306em - 0.675em) 0.0889em 0 0.0889em; box-shadow: inset 0 0 0 0.4pt currentColor;
+}
 /* theorems: amsthm's run-in head ("Theorem 1. The body…") */
 .ProseMirror .env-block.theorem { margin: var(--topsep, 0.75em) 0; }
 /* the head is a box with \\labelsep / amsthm's \\thm@headsep (5pt) inside it: a fixed gap, no stretch */

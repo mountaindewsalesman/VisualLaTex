@@ -157,16 +157,40 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): number
 function lineBoxes(el: HTMLElement, root: HTMLElement) {
   const base = root.getBoundingClientRect()
   const r = document.createRange()
-  r.selectNodeContents(el)
-  const rects = [...r.getClientRects()].filter((x) => x.width > 0.5 && x.height > 0.5).sort((a, b) => a.top - b.top)
+  // the boxes of the text and of atoms (math, footnote marks): a wrapper's box can span two lines
+  // (texbreak's line-break widget does), which would merge them
+  const all: DOMRect[] = []
+  const walk = (n: globalThis.Node) => {
+    for (const c of Array.from(n.childNodes)) {
+      if (c.nodeType === 3) {
+        r.selectNodeContents(c)
+        all.push(...r.getClientRects())
+      } else if (c instanceof HTMLElement) {
+        if (c.classList.contains('tex-br') || c.classList.contains('pgap')) continue
+        if (c.contentEditable === 'false') all.push(...c.getClientRects())
+        else walk(c)
+      }
+    }
+  }
+  walk(el)
+  const rects = all.filter((x) => x.width > 0.5 && x.height > 0.5).sort((a, b) => a.top - b.top)
   const lines: { top: number; bottom: number; height: number; clientTop: number; clientLeft: number }[] = []
+  // a text box is taller than the line spacing when lines are set close (it is the font's whole height):
+  // boxes are on the same line when their middles are (inline math and atoms are centred on it too)
+  let mid = -Infinity
+  let half = 0
   for (const x of rects) {
     const last = lines[lines.length - 1]
-    if (last && x.top < last.clientTop + last.height - 2) {
+    const m = (x.top + x.bottom) / 2
+    if (last && Math.abs(m - mid) < Math.max(2, Math.min(half, x.height / 2))) {
       last.height = Math.max(last.height, x.bottom - last.clientTop)
       last.bottom = last.clientTop + last.height - base.top
       last.clientLeft = Math.min(last.clientLeft, x.left)
-    } else lines.push({ top: x.top - base.top, bottom: x.bottom - base.top, height: x.height, clientTop: x.top, clientLeft: x.left })
+    } else {
+      lines.push({ top: x.top - base.top, bottom: x.bottom - base.top, height: x.height, clientTop: x.top, clientLeft: x.left })
+      mid = m
+      half = x.height / 2
+    }
   }
   return lines
 }
@@ -257,11 +281,14 @@ export function createPagination(opts: {
   geometry: () => PageGeometry
   /** footnotes a top-level node puts on its page; counter numbers them in order */
   notes?: (node: PMNode, counter: { n: number }) => Note[]
+  /** running heads from the second page on (amsart's headings): the centred text of even and odd pages */
+  heads?: () => { even: string; odd: string } | null
 }) {
   let scheduled = false
   let current: Break[] = []
   let pageCount = 0
   let sheetsKey = ''
+  let headsKey = ''
   let theView: EditorView | null = null
 
   const renderSheets = (n: number, g: PageGeometry) => {
@@ -274,6 +301,7 @@ export function createPagination(opts: {
     sheetsKey = gk
     pageCount = n
     notesKey = ''
+    headsKey = ''
     opts.sheets.innerHTML = ''
     for (let i = 0; i < n; i++) {
       const s = document.createElement('div')
@@ -291,6 +319,41 @@ export function createPagination(opts: {
       }
       s.append(num)
       opts.sheets.append(s)
+    }
+  }
+
+  /** the head's baseline \\headsep (14pt) above the text, the page number at the outer margin */
+  const renderHeads = (g: PageGeometry) => {
+    const h = opts.heads?.() ?? null
+    const k = `${JSON.stringify(h)}|${sheetsKey}`
+    if (k === headsKey) return
+    headsKey = k
+    opts.sheets.querySelectorAll('.sheet > .running-head').forEach((e) => e.remove())
+    const sheets = opts.sheets.children
+    for (let i = 0; i < sheets.length; i++) {
+      const num = sheets[i].querySelector<HTMLElement>('.page-number')
+      if (num) num.hidden = !!h && i > 0
+      if (!h || i === 0) continue
+      const head = document.createElement('div')
+      head.className = 'running-head'
+      head.style.left = `${g.left ?? g.margin}px`
+      head.style.right = `${g.right ?? g.margin}px`
+      head.style.top = `calc(${g.margin - (14 * 96) / 72.27}px - 0.93em)`
+      const even = (i + 1) % 2 === 0
+      const n = document.createElement('span')
+      n.className = even ? 'rh-left' : 'rh-right'
+      n.textContent = String(i + 1)
+      const c = document.createElement('span')
+      c.className = 'rh-center'
+      c.textContent = even ? h.even : h.odd
+      head.append(n, c)
+      sheets[i].append(head)
+    }
+    // the head's small size is often its own face: have it loaded before anything prints
+    const first = opts.sheets.querySelector('.running-head')
+    if (first && document.fonts) {
+      const cs = getComputedStyle(first)
+      document.fonts.load(`${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`, first.textContent ?? '').catch(() => {})
     }
   }
 
@@ -427,12 +490,15 @@ export function createPagination(opts: {
       const found = lines.map((ln) => ({ pos: lineStart(v, it.el, ln.clientTop), top: ln.top }))
       opts.container.classList.remove('measuring')
       if (lines.length < 2) return false
+      // a text box reaches the face's descent (Latin Modern's hhea: 0.29em) below the baseline
+      const depth = 0.29 * (parseFloat(getComputedStyle(it.el).fontSize) || 0)
       const own = it.notes.reduce((a, n) => a + n.h, 0)
       let page = k
       let shift = 0
       const pieces: Break[] = []
       for (let j = 1; j < lines.length; j++) {
-        if (lines[j].bottom + off + shift <= limit(page, own) + 0.5) continue
+        // TeX fills a page while the last baseline is within \\textheight: the line's descent may hang below
+        if (lines[j].bottom - depth + off + shift <= limit(page, own) + 0.5) continue
         const start = found[j].pos
         if (start <= it.pos + 1 || start >= it.pos + it.node.nodeSize - 1) return false
         const y = lines[j].top + off + shift
@@ -453,6 +519,7 @@ export function createPagination(opts: {
     let pages = Math.max(1, Math.floor(Math.max(0, lastBottom - 1) / pitch) + 1)
     if (forceNext) pages += 1 // trailing manual break
     renderSheets(pages, g)
+    renderHeads(g)
     lastPageEnds()
     renderNotes(pageNotes, g, ends.map((e) => (Number.isFinite(e) ? e : (undefined as unknown as number))))
 

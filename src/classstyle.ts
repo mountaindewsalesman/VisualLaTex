@@ -310,6 +310,19 @@ export function bodyCss(preamble: string): string {
     // page numbers in \\footnotesize, a 5pc footnote rule
     r.push(`#pages .page-number { font-size: var(--fn-size); ${lmFont(fn[0])}; } #pages { --fn-rule: 5pc; } #pages .footnotes { margin-bottom: -2.5pt; }`)
     r.push(`${S} p[data-role="date"] { display: none; }`)
+    // running heads in \\scriptsize capitals: 7pt at 10pt, 8pt at 11 and 12pt
+    const sc = size >= 11 ? 8 : 7
+    r.push(`#pages .running-head { font-size: ${Math.round((sc / bodyPt) * 1000) / 1000}em; ${lmFont(sc)}; }`)
+    // \@seccntformat: the number in upright type with a period, then \enspace
+    r.push(`#pages.numbered-sections .ProseMirror h1:not([data-cmd="chapter"])::before { content: counter(sec) '.'; margin-right: 0.5em; font-style: normal; }`)
+    r.push(`#pages.numbered-sections .ProseMirror h2::before { content: counter(sec) '.' counter(subsec) '.'; margin-right: 0.5em; font-weight: 400; font-style: normal; }`)
+    r.push(`#pages.numbered-sections .ProseMirror h3::before { content: counter(sec) '.' counter(subsec) '.' counter(subsubsec) '.'; margin-right: 0.5em; font-weight: 400; font-style: normal; }`)
+    // \subsection and \subsubsection are run in (an afterskip of -.5em): the head, with a period, starts the
+    // paragraph. The head floats at the paragraph's first line; the space above goes on the paragraph so both
+    // start at the same height (.5\linespacing)
+    r.push(`${S} :is(h2, h3):has(+ p) { float: left; margin: 0.5lh 0.5em 0 0 !important; line-height: inherit; font-size: 1em; }`)
+    r.push(`${S} :is(h2, h3):has(+ p)::after { content: '.'; }`)
+    r.push(`${S} :is(h2, h3) + p { padding-top: 0.5lh; margin-top: 0 !important; text-indent: 0 !important; }`)
   }
   return r.join('\n')
 }

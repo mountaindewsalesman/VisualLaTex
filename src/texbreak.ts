@@ -479,6 +479,26 @@ function textWidth(f: Font, s: string): { w: number; cw: number } {
   return { w: w ?? cw, cw }
 }
 
+/**
+ * How much wider TeX sets the text of a label drawn as one box (a theorem head, "Proof.") than the browser
+ * draws it: the TFM widths of its words and the font's interword spaces, less the drawn ones.
+ */
+function texCorrection(el: Element): number {
+  if (el.querySelector('math-field, .ML__latex, img, svg, .katex')) return 0
+  let d = 0
+  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const host = n.parentElement
+    if (!host || host.closest('.env-tag')) continue
+    const f = fontOf(host)
+    if (!f.tfm) continue
+    const parts = (n.textContent ?? '').split(' ')
+    for (const w of parts) if (w) d += textWidth(f, w).w - textWidth(f, w).cw
+    d += (parts.length - 1) * (f.space - f.adv)
+  }
+  return d
+}
+
 /* ------------------------------------------------------ building the list */
 
 /** \sfcode: 999 for capitals, 3000 after sentence-ending punctuation, 0 (no change) for closing marks */
@@ -515,7 +535,10 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
   const first = [...r.getClientRects()].find((x) => x.width > 0)
   const box = el.getBoundingClientRect()
   const intrude = first ? Math.max(0, first.left - box.left - (parseFloat(pcs.paddingLeft) || 0) - (parseFloat(pcs.borderLeftWidth) || 0) - indent) : 0
-  if (indent + intrude > 0.01) items.push({ k: 'box', w: indent + intrude })
+  // a floated head (amsart's "Abstract.", a theorem head, a run-in \\subsection): TeX's width of its text
+  const floatHead = intrude > 0 ? (!el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : el.previousElementSibling) : null
+  const fix = floatHead && getComputedStyle(floatHead).float !== 'none' ? texCorrection(floatHead) : 0
+  if (indent + intrude > 0.01) items.push({ k: 'box', w: indent + intrude + fix, cw: indent + intrude })
   const amsthm = getComputedStyle(el).getPropertyValue('--amsthm').trim() === '1'
   // a floated theorem head: with amsthm its spaces and the 5pt gap after it are glue of the first line
   // (the float cannot stretch, so what they gain or lose is carried to the line's first space)
@@ -648,7 +671,7 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
     if (!d || !(d instanceof HTMLElement)) return
     const cs = getComputedStyle(d)
     const w = d.getBoundingClientRect().width + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0)
-    items.push({ k: 'box', w })
+    items.push(d.matches('.thm-head') || d.querySelector(':scope > .thm-head') ? { k: 'box', w: w + texCorrection(d), cw: w } : { k: 'box', w })
     // \footnote keeps the space factor of what precedes it; math sets 1000
     if (child.type.name !== 'footnote') sf = 1000
     // a theorem head ends with \\labelsep or amsthm's \\thm@headsep (5pt) and \\ignorespaces: the space after it is

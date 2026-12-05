@@ -154,6 +154,17 @@ const pagination = createPagination({
     })
     return out
   },
+  heads: () => {
+    const ed = (window as unknown as { editor?: Editor }).editor
+    if (!dateAsFootnote() || !ed) return null
+    let title = ''
+    let author = ''
+    ed.state.doc.forEach((n) => {
+      if (!title && n.type.name === 'title') title = n.textContent
+      if (!author && n.type.name === 'paragraph' && n.attrs.role === 'author') author = n.textContent
+    })
+    return { even: author.trim(), odd: title.trim() }
+  },
 })
 
 function includeSubfile() {

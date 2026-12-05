@@ -21,6 +21,10 @@ const TEX = String.raw`\documentclass{article}
 Hello from Visual \LaTeX. If you can read this in Overleaf, this way works.
 \end{document}
 `
+const ZIP_TEX = 'UEsDBBQAAAAIAMIThV0jP9EVbgAAAIQAAAAIAAAAbWFpbi50ZXhNzEEKwjAQRuF9TvEfQHoOBaGbIi6yGZNJHZwmMEkspfTuLkRw+z54PpbQF84tKNW6kzUJyofzD54l7z893JlVC5KVBTepnRT+ShPfB1wSttIRKMOYItpTKiRjfLMpUzp9y0ob1mKvOjjPOf6tP1BLAQIUAxQAAAAIAMIThV0jP9EVbgAAAIQAAAAIAAAAAAAAAAAAAACAAQAAAABtYWluLnRleFBLBQYAAAAAAQABADYAAACUAAAAAAA='
+const ZIP_IMG = 'UEsDBBQAAAAIAMIThV0ZRCyXfAAAAJkAAAAIAAAAbWFpbi50ZXhNzD0KAjEQQOE+p5gD2NkJ9haWIoKxmJ2MyeAkWfLDCmHv7hYKtg/eZ12mHjk1Uqx1YGlCyquxvfKM9ELPwxecg9B7qxN7SeP3rObEqhmeJUe4Su2oYM944dsOFmkBMIHEjTgYYyWRdsdfrN4XcS0c9xQfQ6LfbE7uT/4AUEsDBBQAAAAIAMIThV3j8D7KVQAAAGAAAAAHAAAAaW1nLnBuZ+sM8HPn5ZLiYmBg4PX0cAkC0hpALMLBBCQLVF68AVLqni6OIRVzkm0WLjxoINCQ6ZAju7XiyqPAbnddOThDgIFBppLR4b77jWtALQyern4u65wSmgBQSwECFAMUAAAACADCE4VdGUQsl3wAAACZAAAACAAAAAAAAAAAAAAAgAEAAAAAbWFpbi50ZXhQSwECFAMUAAAACADCE4Vd4/A+ylUAAABgAAAABwAAAAAAAAAAAAAAgAGiAAAAaW1nLnBuZ1BLBQYAAAAAAgACAGsAAAAcAQAAAAA='
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAIAAABwJOjsAAAAJ0lEQVR4nGM8oaHBMBCAaUBsHbV41OJRi0ctHrV41OJRi0ctHhAAABx5AUDfR9jWAAAAAElFTkSuQmCC'
+const IMGTEX = '\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\nHello from Visual \\LaTeX, with an image:\n\n\\includegraphics[width=3cm]{img}\n\\end{document}\n'
 const b64 = (s) => btoa(unescape(encodeURIComponent(s)))
 const hosted = new URL('main.tex', location.href).href
 const variants = [
@@ -31,6 +35,14 @@ const variants = [
   ['snip_uri = hosted .tex file, GET link', 'GET', [['snip_uri', hosted]]],
   ['snip_uri = data URL (application/x-tex), POST', 'POST', [['snip_uri', 'data:application/x-tex;base64,' + b64(TEX)]]],
   ['snip_uri[] + snip_name[] data URLs (the original export), POST', 'POST', [['snip_uri[]', 'data:application/x-tex;base64,' + b64(TEX)], ['snip_name[]', 'main.tex'], ['snip_uri[]', 'data:text/plain;base64,' + b64('notes')], ['snip_name[]', 'notes.txt']]],
+  ['tex + image as separate data URLs (image/png)', 'POST', [['snip_uri[]', 'data:application/x-tex;base64,' + b64(IMGTEX)], ['snip_name[]', 'main.tex'], ['snip_uri[]', 'data:image/png;base64,' + PNG], ['snip_name[]', 'img.png']]],
+  ['tex + image as separate data URLs, image in a folder', 'POST', [['snip_uri[]', 'data:application/x-tex;base64,' + b64(IMGTEX.replace('{img}', '{figures/img}'))], ['snip_name[]', 'main.tex'], ['snip_uri[]', 'data:image/png;base64,' + PNG], ['snip_name[]', 'figures/img.png']]],
+  ['tex + image as separate data URLs (application/octet-stream)', 'POST', [['snip_uri[]', 'data:application/x-tex;base64,' + b64(IMGTEX)], ['snip_name[]', 'main.tex'], ['snip_uri[]', 'data:application/octet-stream;base64,' + PNG], ['snip_name[]', 'img.png']]],
+  ['zip data URL, tex only (the current export for many files)', 'POST', [['snip_uri', 'data:application/zip;base64,' + ZIP_TEX], ['snip_name', 'test.zip']]],
+  ['zip data URL, tex + image', 'POST', [['snip_uri', 'data:application/zip;base64,' + ZIP_IMG], ['snip_name', 'test.zip']]],
+  ['zip data URL, tex + image, no snip_name', 'POST', [['snip_uri', 'data:application/zip;base64,' + ZIP_IMG]]],
+  ['hosted zip file (tex + image)', 'POST', [['snip_uri', new URL('img.zip', location.href).href]]],
+  ['hosted tex + hosted image as separate links', 'POST', [['snip_uri[]', new URL('img.tex', location.href).href], ['snip_name[]', 'main.tex'], ['snip_uri[]', new URL('img.png', location.href).href], ['snip_name[]', 'img.png']]],
 ]
 const list = document.getElementById('list')
 variants.forEach(([label, method, fields]) => {
