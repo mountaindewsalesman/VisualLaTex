@@ -30,6 +30,10 @@ export interface FloatParams {
   floatsep: number
   textfloatsep: number
   intextsep: number
+  /** the stretch and shrink of \floatsep, \textfloatsep and \intextsep */
+  floatsepGlue: [number, number]
+  textfloatsepGlue: [number, number]
+  intextsepGlue: [number, number]
   /** \@fptop, \@fpsep, \@fpbot: natural size and fil stretch */
   fptop: [number, number]
   fpsep: [number, number]
@@ -58,6 +62,9 @@ export function floatParams(cls: 'std' | 'ams', sizePt: number, colht: number): 
       floatsep: 12 * PT,
       textfloatsep: 15 * PT,
       intextsep: 12 * PT,
+      floatsepGlue: [6 * PT, 4 * PT],
+      textfloatsepGlue: [8 * PT, 5 * PT],
+      intextsepGlue: [6 * PT, 4 * PT],
       fptop: [0, 0],
       fpsep: [8 * PT, 0],
       fpbot: [0, 1],
@@ -75,6 +82,9 @@ export function floatParams(cls: 'std' | 'ams', sizePt: number, colht: number): 
     floatsep: 12 * PT,
     textfloatsep: 20 * PT,
     intextsep: (twelve ? 14 : 12) * PT,
+    floatsepGlue: [2 * PT, (twelve ? 4 : 2) * PT],
+    textfloatsepGlue: [2 * PT, 4 * PT],
+    intextsepGlue: [(twelve ? 4 : 2) * PT, (twelve ? 4 : 2) * PT],
     fptop: [0, 1],
     fpsep: [(twelve ? 10 : 8) * PT, 2],
     fpbot: [0, 1],
@@ -146,6 +156,27 @@ export class FloatPlacer {
   botArea(k: number): number {
     const b = this.pages[k]?.bot ?? []
     return b.length ? b.reduce((a, f) => a + f.h, 0) + (b.length - 1) * this.P.floatsep + this.P.textfloatsep : 0
+  }
+
+  /**
+   * The stretch and shrink the floats of page k add to it: \@makecol sets the text and its top and bottom
+   * floats in a box \@colht high, so their \floatsep and \textfloatsep give and take with the text's glue;
+   * a float set here brings \intextsep twice.
+   */
+  glue(k: number): { s: number; t: number } {
+    const pg = this.pages[k]
+    if (!pg) return { s: 0, t: 0 }
+    const P = this.P
+    let s = 0
+    let t = 0
+    for (const l of [pg.top, pg.bot]) {
+      if (!l.length) continue
+      t += P.textfloatsepGlue[0] + (l.length - 1) * P.floatsepGlue[0]
+      s += P.textfloatsepGlue[1] + (l.length - 1) * P.floatsepGlue[1]
+    }
+    t += 2 * pg.here.length * P.intextsepGlue[0]
+    s += 2 * pg.here.length * P.intextsepGlue[1]
+    return { s, t }
   }
 
   /** \@bitor: whether a float of f's type is in one of the lists */

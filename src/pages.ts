@@ -625,7 +625,8 @@ export function createPagination(opts: {
       if (spec) {
         const cs = getComputedStyle(el)
         const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
-        let h = el.offsetHeight - pad
+        const domH = el.getBoundingClientRect().height
+        let h = domH - pad
         let mt = parseFloat(cs.marginTop) || 0
         let mb = parseFloat(cs.marginBottom) || 0
         if (node.type.name === 'figure') {
@@ -648,7 +649,7 @@ export function createPagination(opts: {
           // set in the text: \intextsep above and below (\@addtocurcol)
           mt = mb = -1
         }
-        floats.push({ id: floats.length, type: node.type.name, spec, h, pos: offset, node, el, before: items.length, mt, mb, domH: el.offsetHeight })
+        floats.push({ id: floats.length, type: node.type.name, spec, h, pos: offset, node, el, before: items.length, mt, mb, domH })
         return
       }
       if (!el.getClientRects().length) {
@@ -716,6 +717,12 @@ export function createPagination(opts: {
     const limit = (k: number, extra = 0) => contentBottom(k) - area(k, extra) - placer.botArea(k)
     /** where each page starts, in the unbroken layout's coordinates (the first page at the top) */
     const pageStart: number[] = [-Infinity]
+    /** the glue of page k's text between from and to, and that of its floats */
+    const pageGlue = (k: number, from: number, to: number) => {
+      const a = glueBetween(glue, from, to)
+      const b = placer.glue(k)
+      return { s: a.s + b.s, t: a.t + b.t }
+    }
     /** the break that starts each page (moved down when a float goes to the top of that page) */
     const opener: (Break | undefined)[] = []
     /** the page the text is on, and the baseline of its last line on each page */
@@ -746,7 +753,7 @@ export function createPagination(opts: {
     /** the cost of a break on page k after a line or block whose baseline is at base (bottom y unbroken) */
     const breakCost = (k: number, own: number, base: number, y: number, penalty: number): number => {
       const lim = limit(k, own)
-      const gl = glueBetween(glue, pageStart[k] ?? -Infinity, y)
+      const gl = pageGlue(k, pageStart[k] ?? -Infinity, y)
       if (base <= lim + SLACK) return cost(badness(Math.max(0, lim - base), gl.t), penalty)
       return base - lim <= gl.s ? cost(badness(base - lim, gl.s), penalty) : Infinity
     }
@@ -755,10 +762,10 @@ export function createPagination(opts: {
       if (base <= lim + SLACK) return true
       const from = pageStart[k] ?? -Infinity
       const over = base - lim
-      const shrink = glueBetween(glue, from, y).s
+      const shrink = pageGlue(k, from, y).s
       if (over > shrink) return false
       if (!last || last.page !== k) return true
-      const under = badness(Math.max(0, lim - last.base), glueBetween(glue, from, last.y).t)
+      const under = badness(Math.max(0, lim - last.base), pageGlue(k, from, last.y).t)
       return cost(badness(over, shrink), penAfter) <= cost(under, penBefore)
     }
     // a block's box ends a little below its last baseline (the line box under Latin Modern's hhea
@@ -921,6 +928,7 @@ export function createPagination(opts: {
       const breakBefore = (j: number) => {
         const y = lines[j].top + off + shift
         endAt(lines[j - 1].bottom + off + shift)
+        lastBase[page] = baseOf(j - 1, shift)
         const pageEnd = (page + 1) * pitch - g.gap
         // the next page with text (pages of floats may come first) and its top floats
         const n = placer.nextTextPage(page)
@@ -1085,7 +1093,7 @@ export function createPagination(opts: {
         y =
           e === undefined || !Number.isFinite(e)
             ? contentBottom(k) - placer.botArea(k) + FP.textfloatsep
-            : k * pitch + e + (pageNotes[k]?.length ? area(k, 0) : lastDepth - lineDepth) + FP.textfloatsep
+            : (pageNotes[k]?.length ? k * pitch + e + area(k, 0) : (lastBase[k] ?? k * pitch + e - lineDepth) + lastDepth) + FP.textfloatsep
         for (const f of pg.bot as FloatBox[]) {
           marks.push({ pos: f.pos, here: false, y })
           y += f.h + FP.floatsep
