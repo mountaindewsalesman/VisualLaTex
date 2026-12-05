@@ -18,7 +18,8 @@ import { Mark, mergeAttributes } from '@tiptap/core'
  *  - description: \labelwidth 0, \itemindent -\leftmargin; \descriptionlabel = \hspace\labelsep \bfseries #1,
  *    so the bold label starts at the outer margin and the text follows it by \labelsep (amsart: itemindent
  *    -12pt, and the label ends with a colon).
- *  - vertical: \item at the start of a list does \addvspace\topsep (+\partopsep) and \addvspace{-\parskip}; the
+ *  - vertical: \@trivlist makes \@topsep = \topsep (+\partopsep, only if the list starts in vertical mode) + the \parskip of
+ *    the context (a nested list: the enclosing \parsep). \item at the start of a list does \addvspace\@topsep and \addvspace{-\parskip}; the
  *    paragraph's own \parskip (= \parsep inside a list) then cancels that. Later items: \addvspace\itemsep, then
  *    the new paragraph's \parskip (= \parsep): itemsep + parsep. \addvspace of consecutive skips keeps the larger
  *    (CSS margin collapsing is the same rule), so the end of a nested list (\topsep of the inner list) and the
@@ -181,6 +182,9 @@ export function listCss(S: string, ams: boolean, size: number, ps?: Parskip): st
     const l = p.levels[d - 1]
     r.push(`${at(d)}[data-desc] > li > p:first-child { text-indent: ${px(p.ams ? p.itemindentDesc : -l.lm)}; }`)
   }
+  // \item[label] in itemize / enumerate replaces the label (and does not step the counter)
+  r.push(`${S} :is(ul, ol) > li[data-lbl] { counter-increment: list-item 0; }`)
+  r.push(`${S} :is(ul, ol) > li[data-lbl] > p:first-child::before { content: attr(data-lbl) !important; font-weight: 400 !important; }`)
   r.push(`${S} .desc-label { font-weight: 700; font-style: normal; padding-right: ${px(p.labelsep)}; }`)
   if (p.ams) r.push(`${S} .desc-label::after { content: ':'; }`)
   // \listparindent: amsart indents the later paragraphs of a first-level item by \normalparindent
@@ -276,4 +280,21 @@ export function listGapGlue(el: HTMLElement, prev: HTMLElement, g: ListGlue): Gl
   if (LISTY.test(prev.tagName)) return tag === 'P' && el.parentElement?.tagName !== 'LI' ? sum(endGlue(prev, g), g.doc) : endGlue(prev, g)
   if (tag === 'P' && el.parentElement?.tagName === 'LI') return g.par[depthOf(el.parentElement.parentElement!) - 1]
   return null
+}
+
+/** the glyphs of a custom \item[label] as far as the editor can show them (plain text, the usual symbols) */
+export function labelText(tex: string): string {
+  return tex
+    .replace(/\$([^$]*)\$/g, '$1')
+    .replace(/\\(?:textbullet|bullet)(?![a-zA-Z])/g, '•')
+    .replace(/\\(?:cdot|textperiodcentered)(?![a-zA-Z])/g, '·')
+    .replace(/\\(?:ast|textasteriskcentered)(?![a-zA-Z])/g, '∗')
+    .replace(/\\(?:star)(?![a-zA-Z])/g, '⋆')
+    .replace(/\\(?:diamond)(?![a-zA-Z])/g, '⋄')
+    .replace(/\\(?:textendash)(?![a-zA-Z])/g, '–')
+    .replace(/\\(?:textemdash)(?![a-zA-Z])/g, '—')
+    .replace(/---/g, '—')
+    .replace(/--/g, '–')
+    .replace(/\\(?:textbf|textit|emph|textrm|mathrm|mathbf|text)\{([^}]*)\}/g, '$1')
+    .replace(/[{}]/g, '')
 }

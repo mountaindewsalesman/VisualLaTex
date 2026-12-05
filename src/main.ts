@@ -15,7 +15,7 @@ import { Vspace } from './vspace'
 import { TextCaseMark } from './textcase'
 import { Footnote, textLatexToHtml } from './footnote'
 import { applyClassStyle, dateAsFootnote } from './classstyle'
-import { DescLabel } from './lists'
+import { DescLabel, labelText } from './lists'
 import { marginsFromPreamble, type Margins } from './geometry'
 import { setEnvNamesFromPreamble } from './envs'
 import { SpellCheck, spellEnabled, setSpellEnabled, setDocumentDictionary } from './spell'
@@ -206,6 +206,13 @@ const LatexAttrs = Extension.create({
         attributes: {
           // the list began in a paragraph (horizontal mode): no \partopsep around it
           hm: { default: null, renderHTML: (a) => (a.hm ? { 'data-hm': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-hm') ? true : null) },
+        },
+      },
+      {
+        types: ['listItem'],
+        attributes: {
+          // \item[label] of itemize / enumerate: the label as written
+          lbl: { default: null, renderHTML: (a) => (a.lbl ? { 'data-lbl': labelText(String(a.lbl)), 'data-lbl-tex': a.lbl } : {}), parseHTML: (el) => el.getAttribute('data-lbl-tex') },
         },
       },
       {

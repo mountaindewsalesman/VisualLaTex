@@ -251,7 +251,7 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       const env = n.type === 'orderedList' ? 'enumerate' : desc ? 'description' : 'itemize'
       const items = (n.content ?? []).map((li) => {
         const kids = [...(li.content ?? [])]
-        let head = '\\item '
+        let head = li.attrs?.lbl !== undefined && li.attrs?.lbl !== null && !desc ? `\\item[${li.attrs.lbl}] ` : '\\item '
         // a description's label (the descLabel run at the start of the item) is \item's optional argument
         const first = kids[0]
         if (desc && first?.type === 'paragraph') {

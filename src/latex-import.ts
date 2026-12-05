@@ -831,10 +831,16 @@ class Parser {
         const content = items.map((it) => {
           let txt = it
           const opt = /^\s*\[([^\]]*)\]/.exec(txt)
-          // \item[label]: a description's label is bold, then \labelsep (set by the list, so the space after ] goes)
-          if (opt) txt = (base === 'description' ? `\\desclabel{${opt[1]}}` : `\\textbf{${opt[1]}} `) + (base === 'description' ? txt.slice(opt[0].length).replace(/^\s+/, '') : txt.slice(opt[0].length))
+          // \item[label]: a description's label is bold, then \labelsep (set by the list, so the space after ] goes);
+          // in itemize and enumerate it replaces the label
+          let lbl: string | undefined
+          if (opt && base === 'description') txt = `\\desclabel{${opt[1]}}` + txt.slice(opt[0].length).replace(/^\s+/, '')
+          else if (opt) {
+            lbl = opt[1]
+            txt = txt.slice(opt[0].length)
+          }
           const blocks = this.subBlocks(txt, st, null)
-          return { type: 'listItem', content: blocks.length ? blocks : [{ type: 'paragraph' }] }
+          return { type: 'listItem', ...(lbl !== undefined ? { attrs: { lbl } } : {}), content: blocks.length ? blocks : [{ type: 'paragraph' }] }
         })
         // a list begun in a paragraph (no blank line before \\begin) is in horizontal mode: \\@trivlist adds \\partopsep only
         // when the list starts in vertical mode
