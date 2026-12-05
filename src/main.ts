@@ -837,7 +837,7 @@ function openInOverleaf() {
   add('engine', 'pdflatex')
   document.body.append(form)
   form.submit()
-  form.remove()
+  setTimeout(() => form.remove(), 1000)
 }
 
 // Dropping .tex / .zip / .vlx on the page (outside the file panel) opens it as a new project.

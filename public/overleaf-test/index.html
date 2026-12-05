@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Overleaf export test</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; }
+  button { font: inherit; padding: 6px 14px; margin: 4px 0; border: 1px solid #444; background: #fff; cursor: pointer; }
+  li { margin: 10px 0; }
+  code { font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>Overleaf export test</h1>
+<p>Each button opens Overleaf in a new tab with a tiny test document, sent a different way. Note which numbers
+open a project and which show “Something went wrong”.</p>
+<ol id="list"></ol>
+<script type="module">
+const TEX = String.raw`\documentclass{article}
+\begin{document}
+Hello from Visual \LaTeX. If you can read this in Overleaf, this way works.
+\end{document}
+`
+const b64 = (s) => btoa(unescape(encodeURIComponent(s)))
+const hosted = new URL('main.tex', location.href).href
+const variants = [
+  ['snip (plain text), POST', 'POST', [['snip', TEX]]],
+  ['snip + engine=pdflatex, POST', 'POST', [['snip', TEX], ['engine', 'pdflatex']]],
+  ['encoded_snip, POST', 'POST', [['encoded_snip', encodeURIComponent(TEX)]]],
+  ['snip_uri = hosted .tex file, POST', 'POST', [['snip_uri', hosted]]],
+  ['snip_uri = hosted .tex file, GET link', 'GET', [['snip_uri', hosted]]],
+  ['snip_uri = data URL (application/x-tex), POST', 'POST', [['snip_uri', 'data:application/x-tex;base64,' + b64(TEX)]]],
+  ['snip_uri[] + snip_name[] data URLs (the original export), POST', 'POST', [['snip_uri[]', 'data:application/x-tex;base64,' + b64(TEX)], ['snip_name[]', 'main.tex'], ['snip_uri[]', 'data:text/plain;base64,' + b64('notes')], ['snip_name[]', 'notes.txt']]],
+]
+const list = document.getElementById('list')
+variants.forEach(([label, method, fields]) => {
+  const li = document.createElement('li')
+  const form = document.createElement('form')
+  form.action = 'https://www.overleaf.com/docs'
+  form.method = method
+  form.target = '_blank'
+  form.acceptCharset = 'UTF-8'
+  for (const [n, v] of fields) {
+    const i = document.createElement('input')
+    i.type = 'hidden'
+    i.name = n
+    i.value = v
+    form.append(i)
+  }
+  const btn = document.createElement('button')
+  btn.textContent = label
+  form.append(btn)
+  li.append(form)
+  list.append(li)
+})
+</script>
+</body>
+</html>
