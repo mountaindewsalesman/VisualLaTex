@@ -254,15 +254,32 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
     }
     case 'bulletList':
     case 'orderedList': {
-      const env = n.type === 'bulletList' ? 'itemize' : 'enumerate'
+      const desc = n.type === 'bulletList' && !!n.attrs?.desc
+      const env = n.type === 'orderedList' ? 'enumerate' : desc ? 'description' : 'itemize'
       const items = (n.content ?? []).map((li) => {
-        const parts = (li.content ?? []).map((c) => block(c, ctx, settings))
-        return `\\item ${parts.join('\n\n')}`
+        const kids = [...(li.content ?? [])]
+        let head = li.attrs?.lbl !== undefined && li.attrs?.lbl !== null && !desc ? `\\item[${li.attrs.lbl}] ` : '\\item '
+        // a description's label (the descLabel run at the start of the item) is \item's optional argument
+        const first = kids[0]
+        if (desc && first?.type === 'paragraph') {
+          const nodes = first.content ?? []
+          let k = 0
+          while (k < nodes.length && nodes[k].marks?.some((m) => m.type === 'descLabel')) k++
+          if (k) {
+            const label = inline(nodes.slice(0, k).map((x) => ({ ...x, marks: x.marks?.filter((m) => m.type !== 'descLabel') })), ctx)
+            head = `\\item[${label}] `
+            kids[0] = { ...first, content: nodes.slice(k) }
+          }
+        }
+        const parts = kids.map((c) => block(c, ctx, settings))
+        return head + parts.join('\n\n')
       })
       return `\\begin{${env}}\n${indent(items.join('\n'))}\n\\end{${env}}`
     }
-    case 'blockquote':
-      return `\\begin{quote}\n${indent(blocks(n.content, ctx, settings))}\n\\end{quote}`
+    case 'blockquote': {
+      const env = n.attrs?.kind === 'quotation' || n.attrs?.kind === 'verse' ? String(n.attrs.kind) : 'quote'
+      return `\\begin{${env}}\n${indent(blocks(n.content, ctx, settings))}\n\\end{${env}}`
+    }
     case 'codeBlock': {
       const text = (n.content ?? []).map((t) => t.text ?? '').join('')
       return `\\begin{verbatim}\n${text}\n\\end{verbatim}`
