@@ -83,6 +83,18 @@ interface Break {
   fill?: number
   /** the next sheet's top margin: in print, the height of the piece pushed onto that sheet */
   top?: number
+  /** a break before a block inside a container (an environment, a list) rather than a top-level one */
+  nested?: boolean
+}
+
+/** blocks whose children (paragraphs, displays, lists) can be set on different pages, as LaTeX does */
+const CONTAINERS = new Set(['envBlock', 'bulletList', 'orderedList', 'listItem', 'blockquote'])
+
+/** a block being split between pages */
+interface Piece {
+  pos: number
+  node: PMNode
+  el: HTMLElement
 }
 
 export interface Note {
@@ -245,6 +257,158 @@ function markShortDisplays(container: HTMLElement) {
     }
     d.classList.toggle('short-above', short)
   }
+}
+
+/** the shares of a space between blocks that can shrink and stretch */
+type Shares = [shrink: number, stretch: number]
+
+/**
+ * The class's vertical glue, as shares of the space it puts above a block (or below it, when its margin
+ * is the larger), its \parskip's stretch (px) and its \clubpenalty and \widowpenalty.
+ * Standard classes: \topsep 9pt plus 3pt minus 5pt around theorems and lists (a proof's 6pt plus 6pt),
+ * \abovedisplayskip 12pt plus 3pt minus 7pt, \itemsep + \parsep 7pt plus 3pt minus 2pt, -3.5ex plus
+ * -1ex minus -.2ex above a section and 2.3ex plus .2ex after it, \parskip 0pt plus 1pt.
+ * amsart: nothing shrinks; theorems .5\baselineskip plus .2\baselineskip, lists and displays
+ * \smallskip and \medskip (plus as much again), sections .7\linespacing plus \linespacing above;
+ * no widows or clubs.
+ */
+interface ClassGlue {
+  thm: Shares
+  proof: Shares
+  display: Shares
+  list: Shares
+  item: Shares
+  headAbove: Shares
+  headBelow: Shares
+  parskip: number
+  club: number
+  widow: number
+}
+
+const PT = 96 / 72.27
+
+const CLASS_GLUE: Record<string, ClassGlue> = {
+  std: { thm: [0.5, 0.3], proof: [0, 1], display: [0.5, 0.25], list: [0.5, 0.3], item: [0.25, 0.4], headAbove: [0.06, 0.29], headBelow: [0, 0.09], parskip: PT, club: 150, widow: 150 },
+  ams: { thm: [0, 0.4], proof: [0, 1], display: [0, 1], list: [0, 1], item: [0, 0], headAbove: [0, 1.43], headBelow: [0, 0], parskip: 0, club: 10000, widow: 10000 },
+}
+
+function glueShares(cg: ClassGlue, el: HTMLElement, above: boolean): Shares {
+  const c = el.classList
+  if (c.contains('env-block')) return c.contains('proof') ? cg.proof : cg.thm
+  if (c.contains('math-display')) return above && c.contains('short-above') ? [0, 0] : cg.display
+  switch (el.tagName) {
+    case 'UL':
+    case 'OL':
+    case 'BLOCKQUOTE':
+      return cg.list
+    case 'LI':
+      return cg.item
+    case 'H1':
+    case 'H2':
+    case 'H3':
+      return above ? cg.headAbove : cg.headBelow
+  }
+  return [0, 0]
+}
+
+interface Glue {
+  /** the top of the block below the space, in the editor's coordinates */
+  y: number
+  /** how much the space can shrink and stretch */
+  s: number
+  t: number
+  /** running totals up to and including this one */
+  sumS: number
+  sumT: number
+}
+
+/** the spaces between blocks, at every level (environments and lists included), in order */
+function measureGlue(root: HTMLElement, cg: ClassGlue): Glue[] {
+  const base = root.getBoundingClientRect().top
+  const parskip = cg.parskip
+  const out: Glue[] = []
+  const p = root.querySelector(':scope > p')
+  const spaced = !!p && parseFloat(getComputedStyle(p).marginBottom) > 0
+  const walk = (parent: Element) => {
+    let prev: { el: HTMLElement; bottom: number; mb: number } | null = null
+    for (const el of Array.from(parent.children)) {
+      if (!(el instanceof HTMLElement) || !el.getClientRects().length) continue
+      const r = el.getBoundingClientRect()
+      const cs = getComputedStyle(el)
+      if (cs.position === 'absolute' || cs.float !== 'none') continue
+      const mt = parseFloat(cs.marginTop) || 0
+      if (prev) {
+        const gap = Math.max(0, r.top - prev.bottom)
+        // collapsed margins: the larger one is the space, as \addvspace keeps the larger skip
+        const [s, t] = mt >= prev.mb ? glueShares(cg, el, true) : glueShares(cg, prev.el, false)
+        // \\parskip before each paragraph; the parskip package's (paragraphs spaced apart) has plus 2pt,
+        // and is a list's \\parsep too
+        const ps = el.tagName === 'P' || (spaced && el.tagName === 'LI') ? (spaced ? 2 : 1) * parskip : 0
+        const g = { y: r.top - base, s: gap * s, t: gap * t + ps, sumS: 0, sumT: 0 }
+        if (g.s > 0 || g.t > 0) out.push(g)
+      }
+      if (el.classList.contains('env-block')) {
+        const body = el.querySelector(':scope > .env-body')
+        if (body) walk(body)
+      } else if (/^(UL|OL|LI|BLOCKQUOTE)$/.test(el.tagName)) walk(el)
+      prev = { el, bottom: r.bottom, mb: parseFloat(cs.marginBottom) || 0 }
+    }
+  }
+  walk(root)
+  out.sort((a, b) => a.y - b.y)
+  let s = 0
+  let t = 0
+  for (const x of out) {
+    x.sumS = s += x.s
+    x.sumT = t += x.t
+  }
+  return out
+}
+
+/** the shrink and stretch of the spaces with from < y <= to */
+function glueBetween(glue: Glue[], from: number, to: number): { s: number; t: number } {
+  if (!(to > from)) return { s: 0, t: 0 }
+  const upto = (y: number) => {
+    let lo = 0
+    let hi = glue.length
+    while (lo < hi) {
+      const m = (lo + hi) >> 1
+      if (glue[m].y <= y) lo = m + 1
+      else hi = m
+    }
+    return lo ? glue[lo - 1] : null
+  }
+  const a = upto(from)
+  const b = upto(to)
+  return { s: (b?.sumS ?? 0) - (a?.sumS ?? 0), t: (b?.sumT ?? 0) - (a?.sumT ?? 0) }
+}
+
+/** TeX's badness of a page short (or over) by t with stretch (or shrink) s */
+export function badness(t: number, s: number): number {
+  if (t <= 0) return 0
+  if (s <= 0) return 10000
+  const r = Math.floor((t * 297) / s)
+  return r > 1290 ? 10000 : Math.floor((r * r * r + 131072) / 262144)
+}
+
+/** TeX's cost of a page break: a page as bad as \inf_bad (10000) is deplorable whatever the penalty */
+function cost(b: number, penalty: number): number {
+  if (penalty >= 10000) return Infinity // not a place to break at all
+  return b < 10000 ? b + penalty : 100000
+}
+
+/**
+ * The penalty for a page break right before el (after prev): -300 before a section (\@secpenalty),
+ * none after a heading, -51 around lists, theorems and other list-like environments (\@beginparpenalty,
+ * \@endparpenalty, \@itempenalty), none before a display (\predisplaypenalty).
+ */
+function penaltyBefore(el: HTMLElement, prev?: HTMLElement): number {
+  if (prev && /^H[1-6]$/.test(prev.tagName)) return 10000
+  if (el.classList.contains('math-display')) return 10000
+  if (/^H[1-3]$/.test(el.tagName)) return -300
+  const listy = (e: HTMLElement) => e.classList.contains('env-block') || /^(UL|OL|LI|BLOCKQUOTE)$/.test(e.tagName)
+  if (listy(el) || (prev && listy(prev))) return -51
+  return 0
 }
 
 function pageGap(gap: number, fill: number, top: number) {
@@ -412,6 +576,8 @@ export function createPagination(opts: {
         notes: opts.notes ? opts.notes(node, counter) : [],
       })
     })
+    const cg = CLASS_GLUE[getComputedStyle(view.dom).getPropertyValue('--tex-glue').trim()] ?? CLASS_GLUE.std
+    const glue = measureGlue(view.dom, cg)
     const textWidth = (opts.container.querySelector('.ProseMirror') as HTMLElement | null)?.clientWidth ?? 624
     const sepH = measureNotes(items.flatMap((it) => it.notes), textWidth - (g.left ?? g.margin) - (g.right ?? g.margin))
     opts.container.classList.remove('measuring')
@@ -436,6 +602,42 @@ export function createPagination(opts: {
       return h > 0 ? h + sepH : 0
     }
     const limit = (k: number, extra = 0) => contentBottom(k) - area(k, extra)
+    /** where each page starts, in the unbroken layout's coordinates (the first page at the top) */
+    const pageStart: number[] = [-Infinity]
+    /** the last line or block set on the current page: its baseline (with the breaks) and bottom (without) */
+    let last: { base: number; y: number; page: number } | null = null
+    const startPage = (k: number, y: number) => {
+      pageStart[k] = y
+      last = null
+    }
+    const setLast = (base: number, y: number) => {
+      last = { base, y, page: Math.max(0, Math.floor((base - 1) / pitch)) }
+    }
+    /**
+     * Whether a line or block whose baseline is at base (bottom y in the unbroken layout) goes on page k.
+     * It does when it fits. When it fits only by shrinking the glue between the blocks of the page
+     * (\\topsep, \\abovedisplayskip... have a minus part), TeX weighs that page's badness against breaking
+     * before it, which leaves the page short by what stretch there is: the cheaper wins, with the
+     * penalties at the two breaks (penBefore before this line or block, penAfter after it).
+     */
+    /** the cost of a break on page k after a line or block whose baseline is at base (bottom y unbroken) */
+    const breakCost = (k: number, own: number, base: number, y: number, penalty: number): number => {
+      const lim = limit(k, own)
+      const gl = glueBetween(glue, pageStart[k] ?? -Infinity, y)
+      if (base <= lim + 0.5) return cost(badness(Math.max(0, lim - base), gl.t), penalty)
+      return base - lim <= gl.s ? cost(badness(base - lim, gl.s), penalty) : Infinity
+    }
+    const decide = (k: number, own: number, base: number, y: number, penBefore: number, penAfter: number): boolean => {
+      const lim = limit(k, own)
+      if (base <= lim + 0.5) return true
+      const from = pageStart[k] ?? -Infinity
+      const over = base - lim
+      const shrink = glueBetween(glue, from, y).s
+      if (over > shrink) return false
+      if (!last || last.page !== k) return true
+      const under = badness(Math.max(0, lim - last.base), glueBetween(glue, from, last.y).t)
+      return cost(badness(over, shrink), penAfter) <= cost(under, penBefore)
+    }
     // a block's box ends a little below its last baseline (the line box under Latin Modern's hhea
     // metrics: (line-height - 1.417em) / 2 + 0.29em); TeX lets the last baseline reach \\textheight
     const pcs = getComputedStyle(view.dom)
@@ -456,25 +658,35 @@ export function createPagination(opts: {
       if (it.keepWithNext && next && !next.manual) h = next.top - it.top + Math.min(next.bottom - next.top, 40)
       const k = Math.floor(top / pitch)
       let target: number | null = null
-      let split = false
       if (forceNext) {
         target = contentTop(breakPage + 1)
         forceNext = false
       } else if (top < contentTop(k) - 0.5 && i > 0) {
         // landed in a top margin / gap after an oversized block
         target = contentTop(k)
-      } else if (top > limit(k, own)) {
-        target = contentTop(k + 1)
       } else if (top + h - lineDepth > limit(k, own) + 0.5 && top > contentTop(k) + 1 && !it.manual) {
-        // a paragraph is split between pages at a line; anything else moves to the next page
-        split = it.node.isTextblock && !it.keepWithNext && splitParagraph(view, it, offset, k)
-        if (!split) target = contentTop(k + 1)
+        // a paragraph is split between pages at a line, an environment or a list between or inside
+        // its children; anything else goes on this page whole or moves to the next
+        const penB = penaltyBefore(it.el, items[i - 1]?.el)
+        const penA = next ? penaltyBefore(next.el, it.el) : 0
+        const r =
+          !it.keepWithNext && it.node.isTextblock
+            ? splitLines(view, it, offset, k, own, penB, penA)
+            : !it.keepWithNext && CONTAINERS.has(it.node.type.name)
+              ? splitContainer(view, it, offset, k, own, penB, penA)
+              : decide(k, own, top + h - lineDepth, it.top + h, penB, penA)
+                ? { shift: 0, page: k }
+                : null
+        if (r) offset += r.shift
+        else target = contentTop(k + 1)
       }
       if (target !== null && i > 0) {
         const margin = target - prevBottom - offset
         breaks.push({ pos: it.pos, margin: Math.round(margin * 10) / 10 })
+        startPage(Math.floor(target / pitch), it.top)
         offset += target - top
       }
+      setLast(it.bottom + offset - lineDepth, it.bottom)
       const page = Math.max(0, Math.floor((it.top + offset) / pitch))
       endAt(textBottom(it) + offset)
       if (it.notes.length) {
@@ -491,37 +703,162 @@ export function createPagination(opts: {
       lastBottom = it.bottom + offset
     })
 
-    /** splits a paragraph that crosses the bottom of page k (and any page after) at line starts */
-    function splitParagraph(v: EditorView, it: Item, off: number, k: number): boolean {
+    /**
+     * Splits a paragraph that crosses the bottom of page k (and any page after) at line starts,
+     * or, with lastLine, only before its last line. Null when not even its first line goes on page k.
+     * penBefore and penAfter: the penalties for breaking before and after the paragraph.
+     */
+    function splitLines(v: EditorView, it: Piece, off: number, k: number, own: number, penBefore: number, penAfter: number, lastLine = false): { shift: number; page: number } | null {
       opts.container.classList.add('measuring')
       const lines = lineBoxes(it.el, v.dom)
       const found = lines.map((ln) => ({ pos: lineStart(v, it.el, ln.clientTop), top: ln.top }))
       opts.container.classList.remove('measuring')
-      if (lines.length < 2) return false
       // a text box reaches the face's descent (Latin Modern's hhea: 0.29em) below the baseline
       const depth = 0.29 * (parseFloat(getComputedStyle(it.el).fontSize) || 0)
-      const own = it.notes.reduce((a, n) => a + n.h, 0)
+      const baseOf = (j: number, shift: number) => lines[j].bottom - depth + off + shift
+      const n = lines.length
+      if (n < 2) return !lastLine && n && decide(k, own, baseOf(0, 0), lines[0].bottom, penBefore, penAfter) ? { shift: 0, page: k } : null
+      // \\clubpenalty after a paragraph's first line, \\widowpenalty before its last (\\displaywidowpenalty
+      // before a display)
+      const widow = it.el.nextElementSibling?.classList.contains('math-display') ? Math.min(50, cg.widow) : cg.widow
+      const pen = (j: number) => (j <= 0 ? penBefore : j >= n ? penAfter : (j === 1 ? cg.club : 0) + (j === n - 1 ? widow : 0))
       let page = k
       let shift = 0
       const pieces: Break[] = []
-      for (let j = 1; j < lines.length; j++) {
-        // TeX fills a page while the last baseline is within \\textheight: the line's descent may hang below
-        if (lines[j].bottom - depth + off + shift <= limit(page, own) + 0.5) continue
-        const start = found[j].pos
-        if (start <= it.pos + 1 || start >= it.pos + it.node.nodeSize - 1) return false
+      const breakBefore = (j: number) => {
         const y = lines[j].top + off + shift
         endAt(lines[j - 1].bottom + off + shift)
         const pageEnd = (page + 1) * pitch - g.gap
         const gap = contentTop(page + 1) - y
-        pieces.push({ pos: start, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1), top: Math.round((contentTop(page + 1) - (page + 1) * pitch) * 100) / 100 })
+        pieces.push({ pos: found[j].pos, margin: 0, gap: Math.round(gap * 10) / 10, fill: Math.max(0, Math.floor(pageEnd - y) - 1), top: Math.round((contentTop(page + 1) - (page + 1) * pitch) * 100) / 100 })
         shift += gap
         page += 1
+        startPage(page, lines[j].top)
       }
-      // every line fits: only trailing space (a \vspace, a margin) crosses, which LaTeX drops at a break
-      if (!pieces.length) return true
+      const valid = (j: number) => found[j].pos > it.pos + 1 && found[j].pos < it.pos + it.node.nodeSize - 1
+      if (lastLine) {
+        if (!valid(n - 1)) return null
+        breakBefore(n - 1)
+      } else {
+        // the cost of breaking before line j (TeX fills a page while the last baseline is within
+        // \\textheight: the line's descent may hang below)
+        const costBefore = (j: number) => breakCost(page, own, baseOf(j - 1, shift), lines[j - 1].bottom, pen(j))
+        const before = last && last.page === k ? last : null
+        const natural = (j: number) => baseOf(j, shift) <= limit(page, own) + 0.5
+        const feasible = (j: number) => breakCost(page, own, baseOf(j, shift), lines[j].bottom, 0) < Infinity
+        /** the first line on the current page */
+        let first = 0
+        let j = 0
+        while (j < n) {
+          if (natural(j) || (j === first && page > k)) {
+            j++
+            continue
+          }
+          // line j fits only by shrinking the page's glue, or not at all: TeX breaks where it costs least
+          // (the later of equals), which can be a few lines up (\\clubpenalty, \\widowpenalty), before
+          // the paragraph or, shrinking the page, a few lines down
+          let m = j
+          while (m < n && feasible(m)) m++
+          let best = -1
+          let least = Infinity
+          if (first === 0 && page === k && before) {
+            least = breakCost(k, own, before.base, before.y, pen(0))
+            if (least < Infinity) best = 0
+          }
+          for (let i = Math.max(first + 1, 1); i <= m; i++) {
+            const c = costBefore(i)
+            if (c < Infinity && c <= least && (i === n || valid(i))) {
+              least = c
+              best = i
+            }
+          }
+          if (best <= 0) {
+            if (first === 0 && page === k) return null
+            best = j
+            if (!valid(best)) break
+          }
+          if (best === n) break
+          breakBefore(best)
+          first = best
+          j = best + 1
+        }
+      }
+      setLast(baseOf(n - 1, shift), lines[n - 1].bottom)
+      // every line fits: only trailing space (a \\vspace, a margin) crosses, which LaTeX drops at a break
       breaks.push(...pieces)
-      offset += shift
-      return true
+      return { shift, page }
+    }
+
+    /**
+     * Splits an environment or a list that crosses the bottom of page k between its children, or inside
+     * a child paragraph or list. Null when not even the first lines of its first child go on page k.
+     */
+    function splitContainer(v: EditorView, it: Piece, off: number, k: number, own: number, penBefore: number, penAfter: number): { shift: number; page: number } | null {
+      const kids: (Piece & { top: number; bottom: number })[] = []
+      opts.container.classList.add('measuring')
+      const base = v.dom.getBoundingClientRect().top
+      it.node.forEach((node, o) => {
+        const pos = it.pos + 1 + o
+        const el = v.nodeDOM(pos)
+        if (!(el instanceof HTMLElement) || !el.getClientRects().length) return
+        const r = el.getBoundingClientRect()
+        kids.push({ pos, node, el, top: r.top - base, bottom: r.bottom - base })
+      })
+      opts.container.classList.remove('measuring')
+      let page = k
+      let shift = 0
+      /** the child moved to the top of a page: it may only be split further, not moved again */
+      let moved = -1
+      let splitKid = -1
+      for (let j = 0; j < kids.length; j++) {
+        const c = kids[j]
+        const prev = kids[j - 1]
+        const top = c.top + off + shift
+        const penB = j ? penaltyBefore(c.el, prev.el) : penBefore
+        const penA = j < kids.length - 1 ? penaltyBefore(kids[j + 1].el, c.el) : penAfter
+        const bottom = c.bottom + off + shift - lineDepth
+        if (bottom <= limit(page, own) + 0.5) {
+          setLast(bottom, c.bottom)
+          continue
+        }
+        const r = c.node.isTextblock
+          ? splitLines(v, c, off + shift, page, own, penB, penA)
+          : CONTAINERS.has(c.node.type.name)
+            ? splitContainer(v, c, off + shift, page, own, penB, penA)
+            : moved === j || decide(page, own, bottom, c.bottom, penB, penA)
+              ? { shift: 0, page }
+              : null
+        if (r) {
+          shift += r.shift
+          page = r.page
+          if (r.shift) splitKid = j
+          setLast(c.bottom + off + shift - lineDepth, c.bottom)
+          continue
+        }
+        if (moved === j) continue // taller than a page and unbreakable: it hangs over
+        // TeX never breaks right before a display (\\predisplaypenalty=10000): the paragraph's last line goes along
+        if (c.node.type.name === 'mathDisplay' && prev?.node.isTextblock && splitKid !== j - 1) {
+          const r = splitLines(v, prev, off + shift, page, own, 0, 0, true)
+          if (r && r.shift) {
+            shift += r.shift
+            page = r.page
+            splitKid = j - 1
+            j-- // the display, now on the next page, is checked again
+            moved = j + 1
+            continue
+          }
+        }
+        if (!prev) return null
+        const target = contentTop(page + 1)
+        endAt(prev.bottom + off + shift)
+        breaks.push({ pos: c.pos, margin: Math.round((target - (prev.bottom + off + shift)) * 10) / 10, nested: true })
+        shift += target - top
+        page += 1
+        startPage(page, c.top)
+        moved = j
+        j--
+      }
+      return { shift, page }
     }
 
     let pages = Math.max(1, Math.floor(Math.max(0, lastBottom - 1) / pitch) + 1)
@@ -564,7 +901,7 @@ export function createPagination(opts: {
                 }
                 const node = state.doc.nodeAt(b.pos)
                 if (!node) return null
-                return Decoration.node(b.pos, b.pos + node.nodeSize, { class: 'pb', style: `--pb:${b.margin}px` })
+                return Decoration.node(b.pos, b.pos + node.nodeSize, { class: b.nested ? 'pb-in' : 'pb', style: `--pb:${b.margin}px` })
               })
               .filter((d): d is Decoration => d !== null),
           )

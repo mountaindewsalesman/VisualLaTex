@@ -265,7 +265,8 @@ export function bodyCss(preamble: string): string {
   // amsthm unboxes a theorem head into the paragraph: its spaces and \\thm@headsep (5pt plus1pt minus1pt) stretch
   const amsthm = amsClass || /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bamsthm\b/.test(src)
   const r = [
-    `#pages { --amsthm: ${amsthm ? 1 : 0}; }`,
+    // the class's vertical glue and penalties, for page breaking (pages.ts)
+    `#pages { --amsthm: ${amsthm ? 1 : 0}; --tex-glue: ${ams ? 'ams' : 'std'}; }`,
     // interword spacing is TeX's glue, set per space by texbreak.ts
     `${S} { line-height: ${lh}; ${lmFont(size === 11 ? 10.95 : size)}; }`,
     `#pages .page-number { ${lmFont(size === 11 ? 10.95 : size)}; }`,
