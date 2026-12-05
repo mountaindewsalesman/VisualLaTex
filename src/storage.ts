@@ -28,6 +28,13 @@ const LAST = 'vlx:last'
 const projKey = (id: string) => `vlx:doc:${id}`
 const assetKey = (id: string) => `vlx:assets:${id}`
 
+/**
+ * A guest's copy of a shared project lives in memory only: its id starts with this, and nothing under
+ * such an id is ever written to this browser's storage (the host's browser holds the project).
+ */
+export const SHARED_PREFIX = 'shared-'
+export const isSharedId = (id: string) => id.startsWith(SHARED_PREFIX)
+
 export function newId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 }
@@ -101,6 +108,7 @@ export async function loadAllProjects(): Promise<Project[]> {
 }
 
 export async function saveProject(p: Project, data?: AssetData): Promise<void> {
+  if (isSharedId(p.id)) return
   await set(projKey(p.id), p)
   if (data) await set(assetKey(p.id), data)
   const meta: ProjectMeta = { id: p.id, name: p.name, updated: p.updated, folderId: p.folderId ?? null }
@@ -113,15 +121,18 @@ export async function saveProject(p: Project, data?: AssetData): Promise<void> {
 }
 
 export async function saveAssets(id: string, data: AssetData) {
+  if (isSharedId(id)) return
   await set(assetKey(id), data)
 }
 
 export async function setLast(id: string) {
+  if (isSharedId(id)) return
   await set(LAST, id)
 }
 
 /** Changes a project's name and/or folder without touching its content. */
 export async function updateProjectMeta(id: string, patch: Partial<Pick<ProjectMeta, 'name' | 'folderId'>>) {
+  if (isSharedId(id)) return
   const p = await loadProject(id)
   if (!p) return
   await set(projKey(id), { ...p, ...patch })

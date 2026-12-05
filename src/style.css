@@ -921,3 +921,70 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
 .popover-label { font-size: 14px; font-weight: 500; }
 .popover-detail { font-size: 12px; color: var(--muted); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .popover-empty { padding: 6px 8px; color: var(--muted); font-size: 12px; }
+
+/* ------------------------------------------------------- shared editing */
+#collab-avatars { display: flex; align-items: center; gap: 3px; }
+#collab-avatars:empty { display: none; }
+.collab-avatar {
+  --c: #888;
+  display: inline-grid; place-items: center; width: 26px; height: 26px; flex: none;
+  background: var(--c); color: #fff; font: 600 11px var(--ui); letter-spacing: 0.02em; cursor: default; user-select: none;
+}
+#collab-avatars .collab-avatar.me { box-shadow: inset 0 0 0 2px var(--surface), 0 0 0 1px var(--c); }
+#collab-avatars .collab-avatar.elsewhere { opacity: 0.5; }
+#share-btn.primary { min-width: 74px; justify-content: center; }
+
+.share-panel { width: 470px; padding: 8px 10px 10px; }
+.share-link { display: grid; grid-template-columns: 64px 1fr auto auto; align-items: center; gap: 6px; padding: 4px 0; }
+.share-link label { font-size: 13px; color: var(--muted); }
+.share-link input { font: 12px ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; padding: 5px 6px; border: 1px solid var(--line); min-width: 0; color: var(--ink); }
+.share-panel button.text-btn { display: inline-flex; width: auto; padding: 4px 9px; font-size: 13px; border: 1px solid var(--line); background: var(--surface); }
+.share-panel button.text-btn:hover { background: var(--hover); }
+.share-panel button.icon-btn { display: inline-flex; width: auto; padding: 4px 7px; border: 1px solid var(--line); }
+.share-note { margin: 4px 0 6px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+.share-people { display: flex; flex-direction: column; gap: 2px; margin-bottom: 4px; }
+.share-person { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 14px; }
+.share-person.offline .share-name, .share-person.offline .collab-avatar { opacity: 0.5; }
+.share-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-name small { color: var(--muted); font-size: 11px; margin-left: 4px; }
+.share-person select { font: inherit; font-size: 13px; padding: 2px 4px; border: 1px solid var(--line); }
+.share-panel button.text-btn.danger { color: #c0392b; }
+[data-theme='dark'] .share-panel button.text-btn.danger { color: #ff7b72; }
+.share-foot { display: flex; gap: 6px; justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 8px; margin-top: 6px; }
+
+.name-card { width: min(440px, 100%); }
+.name-body { padding: 4px 18px 6px; font-size: 14px; line-height: 1.5; }
+.name-body input { width: 100%; font: inherit; font-size: 15px; padding: 7px 9px; border: 1px solid var(--line); color: var(--ink); outline: none; }
+.name-body input:focus { border-color: var(--accent); }
+.name-error { color: #c0392b; font-size: 13px; margin: 6px 0 0; }
+.name-error:empty, .name-status:empty { display: none; }
+.name-status { font-size: 13px; margin: 6px 0 0; }
+.name-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 18px 14px; }
+
+.collab-banner {
+  position: fixed; left: 50%; top: 104px; transform: translateX(-50%); z-index: 60; max-width: min(760px, 92vw);
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 14px; font-size: 14px;
+  background: var(--surface); border: 1px solid var(--line); border-left: 4px solid #c0392b; box-shadow: 0 12px 32px var(--shadow);
+}
+.collab-banner[hidden] { display: none; }
+
+/* a viewer (or a guest whose host left): the document cannot change */
+.toolbar.readonly > *:not(.sep) { opacity: 0.35; pointer-events: none; }
+body.collab-readonly #editor :is(input, textarea, select, button, math-field, .cap-text) { pointer-events: none; }
+body.collab-readonly #files-panel [data-act] { display: none; }
+.seg.disabled button { pointer-events: none; opacity: 0.5; }
+
+/* the others' carets and selections (they take no room, so lines break as they would without them) */
+.collab-caret {
+  --c: #888;
+  position: relative; display: inline; margin: 0 -1px; border-left: 2px solid var(--c); pointer-events: none;
+}
+.collab-caret::after {
+  content: attr(data-name);
+  position: absolute; left: -2px; bottom: 100%; z-index: 5;
+  background: var(--c); color: #fff; font: 600 11px/1.45 var(--ui); font-style: normal; letter-spacing: 0; text-indent: 0;
+  padding: 0 4px; white-space: nowrap; user-select: none; pointer-events: none;
+}
+.collab-sel { mix-blend-mode: multiply; }
+[data-theme='dark'] .collab-sel { mix-blend-mode: screen; }
+@media print { .collab-caret, .collab-caret::after { display: none !important; } .collab-sel { background: none !important; } }

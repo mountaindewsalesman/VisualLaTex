@@ -41,6 +41,8 @@ import {
 import { createFilePanel, projectResolvers } from './files'
 import { createLibrary, singleProjectZip, projectToVlx, safeName } from './library'
 import { WELCOME_FILES } from './welcome'
+import { createCollab, parseJoin } from './collab'
+import { mapCaret } from './collab/ydoc'
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T
 
@@ -72,6 +74,10 @@ const AppKeys = Extension.create({
       'Mod-Shift-r': () => this.editor.commands.setTextAlign('right'),
       'Mod-Shift-j': () => this.editor.commands.unsetTextAlign(),
       'Mod-k': () => (setLink(), true),
+      // in a shared session undo is per person (only your own changes); otherwise the editor's history takes these first
+      'Mod-z': () => collab.undo(),
+      'Mod-y': () => collab.redo(),
+      'Shift-Mod-z': () => collab.redo(),
       // Tab never leaves the editor: lists take it first (sink/lift); anywhere else it does nothing,
       // rather than letting the browser move focus to some math field elsewhere in the document
       Tab: () => true,
@@ -129,6 +135,7 @@ function applySettings() {
   setDocumentDictionary(dict, (words) => {
     settings = { ...settings, dictionary: words }
     applySettings()
+    pushMeta()
     scheduleSave()
   })
   pagination?.relayout()
@@ -357,10 +364,14 @@ imageInput.addEventListener('change', async () => {
 
 assetHooks.resolve = (path) => {
   const meta = project.assets[path]
-  return meta && meta.mime.startsWith('image/') ? (assets[path] ?? null) : null
+  if (!meta || !meta.mime.startsWith('image/')) return null
+  // a guest of a shared project asks the host for the file's bytes
+  if (!assets[path]) void collab.fetchAsset(path)
+  return assets[path] ?? null
 }
 assetHooks.render = (path) => {
   const meta = project.assets[path]
+  if (meta?.mime === 'application/pdf' && !assets[path]) void collab.fetchAsset(path)
   if (meta?.mime === 'application/pdf' && assets[path]) return pdfFirstPageImage(`${project.id}:${path}`, assets[path])
   return null
 }
@@ -434,12 +445,19 @@ let assetsDirty = false
 
 /** Writes the editor's content into the project model. */
 function syncActive() {
+  // in a shared session the shared document holds every file: bring the project up to date from it
+  if (collab.active) return void collab.pull()
   const f = project.files[active]
   if (f?.kind === 'tex' && !views.pages.hidden) f.content = editor.getJSON()
 }
 
 async function flushSave() {
   window.clearTimeout(saveTimer)
+  // a guest keeps nothing of a shared project on this device
+  if (collab.isGuest) {
+    dirty = assetsDirty = false
+    return
+  }
   if (!dirty && !assetsDirty) return
   syncActive()
   project.name = nameInput.value.trim() || 'Untitled project'
@@ -459,6 +477,7 @@ async function flushSave() {
 }
 
 function scheduleSave() {
+  if (collab.isGuest) return
   dirty = true
   status.textContent = 'Saving…'
   window.clearTimeout(saveTimer)
@@ -467,6 +486,13 @@ function scheduleSave() {
 
 /** Something in the project changed outside the editor: save and refresh views. */
 function commit(opts: { assets?: boolean } = {}) {
+  if (collab.active) {
+    // the shared document takes the change (new, renamed, deleted files…)
+    project.settings = settings
+    project.name = nameInput.value.trim() || 'Untitled project'
+    if (opts.assets) void collab.prepareAssets().then(() => collab.push(true))
+    else collab.push(true)
+  }
   if (opts.assets) {
     assetsDirty = true
     assetEvents.dispatchEvent(new Event('change'))
@@ -488,7 +514,17 @@ function refreshIncludes() {
 }
 
 editor.on('update', scheduleSave)
+
+/** settings or the name changed here: the others see it (in a shared session) */
+function pushMeta() {
+  if (!collab.active) return
+  collab.pull()
+  project.settings = settings
+  project.name = nameInput.value.trim() || 'Untitled project'
+  collab.push(false)
+}
 nameInput.addEventListener('input', () => {
+  pushMeta()
   scheduleSave()
   document.title = `${nameInput.value || 'Untitled project'} — Visual LaTeX`
 })
@@ -524,13 +560,17 @@ function openPath(path: string) {
     if (path !== active || views.pages.hidden) {
       const changed = path !== active
       active = path
-      if (changed) loadIntoEditor(f.content)
+      // in a shared session the editor is bound to the file's shared document
+      if (collab.active) collab.open(path)
+      else if (changed) loadIntoEditor(f.content)
     }
     showView('pages')
   } else if (f?.kind === 'text') {
     active = path
+    collab.open(path)
     $('#text-path').textContent = path
     $<HTMLTextAreaElement>('#text-editor').value = f.text
+    $<HTMLTextAreaElement>('#text-editor').readOnly = collab.readOnly
     textCode.setLanguage(languageFor(path))
     showView('text')
   } else if (project.assets[path]) {
@@ -582,7 +622,10 @@ $('#asset-download').addEventListener('click', () => {
 })
 $<HTMLTextAreaElement>('#text-editor').addEventListener('input', (e) => {
   const f = project.files[active]
-  if (f?.kind === 'text') f.text = (e.target as HTMLTextAreaElement).value
+  if (f?.kind === 'text') {
+    f.text = (e.target as HTMLTextAreaElement).value
+    if (collab.active) collab.setText(active, f.text)
+  }
   scheduleSave()
 })
 
@@ -626,7 +669,7 @@ function setTexMode(path: string, mode: 'visual' | 'source') {
 }
 $('#mode-toggle').addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest('button')
-  if (b?.dataset.mode) setTexMode(active, b.dataset.mode as 'visual' | 'source')
+  if (b?.dataset.mode && !collab.readOnly) setTexMode(active, b.dataset.mode as 'visual' | 'source')
 })
 
 async function updateChrome() {
@@ -646,6 +689,20 @@ async function updateChrome() {
 }
 
 async function openProject(id: string) {
+  if (collab.active) {
+    // the shared project itself (renamed or moved in the library): keep sharing it
+    if (collab.mode === 'host' && id === project.id) {
+      const p = await loadProject(id)
+      if (p) {
+        project.folderId = p.folderId
+        nameInput.value = p.name
+        pushMeta()
+        updateChrome()
+      }
+      return
+    }
+    if (!(await collab.release())) return
+  }
   await flushSave()
   const p = await loadProject(id)
   if (!p) return
@@ -679,7 +736,8 @@ async function createAndOpen(p: Project, data: AssetData = {}) {
 /* ----------------------------------------------------------------- panels */
 
 const filePanel = createFilePanel($('#files-panel'), {
-  project: () => project,
+  project: () => (collab.active && collab.pull(), project),
+  readOnly: () => collab.readOnly,
   assets: () => assets,
   active: () => active,
   open: openPath,
@@ -741,10 +799,149 @@ document.addEventListener('keydown', (e) => {
   }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
     e.preventDefault()
+    if (collab.isGuest) return toast('A shared project is kept by its host, not on this device — use Save to disk for a copy')
     dirty = true
     flushSave().then(() => toast('Saved in this browser — use Save to disk for .tex / .zip'))
   }
 })
+
+/* ------------------------------------------------------------ shared editing */
+
+const collab = createCollab({
+  editor,
+  project: () => project,
+  assets: () => assets,
+  active: () => active,
+  toast,
+  download,
+  flushSave: async () => {
+    if (collab.mode !== 'guest') {
+      dirty = true
+      await flushSave()
+    }
+  },
+  remoteChanged(r) {
+    const p = project
+    if (r.meta || r.structure) {
+      if (JSON.stringify(settings) !== JSON.stringify(p.settings)) settings = { ...DEFAULT_SETTINGS, ...p.settings }
+      if (document.activeElement !== nameInput && nameInput.value !== p.name) {
+        nameInput.value = p.name
+        document.title = `${p.name || 'Untitled project'} — Visual LaTeX`
+      }
+      setMathMacros(parseMacros(mainPreamble()))
+      setEnvNamesFromPreamble(mainPreamble())
+      applyClassStyle(mainPreamble())
+      applySettings()
+      assetEvents.dispatchEvent(new Event('change'))
+    }
+    const f = p.files[active]
+    if (!f && !p.assets[active]) {
+      // the file this person had open was deleted (or renamed) by someone else
+      toast(`“${active}” was removed or renamed by someone else`)
+      const next = p.main in p.files ? p.main : Object.keys(p.files).find((k) => p.files[k].kind === 'tex')
+      if (next) {
+        active = ''
+        openPath(next)
+      }
+    } else if (f && r.paths.has(active)) {
+      const shownAsText = !views.text.hidden
+      if ((f.kind === 'text') !== shownAsText && (shownAsText || !views.pages.hidden)) {
+        // switched between visual and source editing by someone else
+        const path = active
+        active = ''
+        openPath(path)
+      } else if (f.kind === 'text') {
+        const ta = $<HTMLTextAreaElement>('#text-editor')
+        if (ta.value !== f.text) {
+          const a = mapCaret(ta.value, f.text, ta.selectionStart)
+          const b = mapCaret(ta.value, f.text, ta.selectionEnd)
+          const top = ta.scrollTop
+          ta.value = f.text
+          if (document.activeElement === ta) ta.setSelectionRange(a, b)
+          ta.scrollTop = top
+          textCode.refresh()
+        }
+      } else if (r.structure) collab.open(active)
+    }
+    if ([...r.paths].some((x) => x !== active)) refreshIncludes()
+    if (r.structure || r.meta) {
+      filePanel.render()
+      updateChrome()
+    }
+    scheduleSave()
+  },
+  showShared(p, data) {
+    project = p
+    assets = data
+    settings = { ...DEFAULT_SETTINGS, ...p.settings }
+    setMathMacros(parseMacros(mainPreamble(p)))
+    nameInput.value = p.name
+    document.title = `${p.name} — Visual LaTeX`
+    applySettings()
+    setEnvNamesFromPreamble(mainPreamble(p))
+    applyClassStyle(mainPreamble(p))
+    if (!(active in p.files) || p.files[active].kind !== 'tex') active = p.main in p.files ? p.main : (Object.keys(p.files).find((k) => p.files[k].kind === 'tex') ?? p.main)
+    showView('pages')
+    views.pages.scrollTop = 0
+    dirty = assetsDirty = false
+    assetEvents.dispatchEvent(new Event('change'))
+    filePanel.render()
+    updateChrome()
+    updateToolbar()
+  },
+  async adopt(p, data) {
+    project = p
+    assets = data
+    dirty = assetsDirty = false
+    await saveProject(p, data)
+    await setLast(p.id)
+    status.textContent = 'Saved'
+    library.invalidate()
+    updateChrome()
+    filePanel.render()
+  },
+  assetsChanged() {
+    if (collab.mode === 'host') {
+      assetsDirty = true
+      scheduleSave()
+    }
+    assetEvents.dispatchEvent(new Event('change'))
+    if (!views.asset.hidden && previewPath) showAsset(previewPath)
+  },
+  async backToLocal(was) {
+    history.replaceState(null, '', location.pathname + location.search)
+    if (was === 'host') {
+      // carry on alone with the project as it is now
+      const path = active
+      active = ''
+      const f = project.files[path]
+      if (f?.kind === 'tex') {
+        active = path
+        loadIntoEditor(f.content)
+        showView('pages')
+        updateChrome()
+        filePanel.render()
+      } else openPath(project.main)
+    } else await openLocal()
+    refreshSession()
+  },
+  refresh: () => refreshSession(),
+})
+;(window as unknown as { collab: typeof collab }).collab = collab
+
+/** what depends on the session: read-only controls for viewers, the save status for guests */
+function refreshSession() {
+  const ro = collab.readOnly
+  $('#toolbar').classList.toggle('readonly', ro)
+  nameInput.readOnly = ro
+  for (const sel of ['#set-paper', '#set-font', '#set-class', '#set-number', '#set-dict']) $<HTMLInputElement>(sel).disabled = ro
+  $('#mode-toggle').classList.toggle('disabled', ro)
+  $<HTMLTextAreaElement>('#text-editor').readOnly = ro
+  if (collab.isGuest) status.textContent = collab.ended ? 'Disconnected' : ro ? 'View only · not stored on this device' : 'Live · not stored on this device'
+  else if (collab.mode === 'host' && !dirty) status.textContent = 'Saved · shared'
+  filePanel.render()
+  updateToolbar()
+}
 
 /* ----------------------------------------------------------------- toolbar */
 
@@ -808,8 +1005,8 @@ colorInput.addEventListener('input', () => {
 colorInput.addEventListener('change', () => { if (mathFocus?.isConnected) mathFocus.focus() })
 
 const commands: Record<string, () => void> = {
-  undo: () => editor.chain().focus().undo().run(),
-  redo: () => editor.chain().focus().redo().run(),
+  undo: () => (collab.undo() ? editor.commands.focus() : editor.chain().focus().undo().run()),
+  redo: () => (collab.redo() ? editor.commands.focus() : editor.chain().focus().redo().run()),
   bold: () => editor.chain().focus().toggleBold().run(),
   italic: () => editor.chain().focus().toggleItalic().run(),
   underline: () => editor.chain().focus().toggleUnderline().run(),
@@ -900,8 +1097,8 @@ function updateToolbar() {
   fontSel.value = sizeCmdFromCss(ts.fontSize) ?? 'normalsize'
   $('#color-swatch').style.background = (mathFocus?.isConnected && mathColor(mathFocus)) || ts.color || '#000'
   $('#table-tools').classList.toggle('visible', editor.isActive('table'))
-  ;($('[data-cmd="undo"]') as HTMLButtonElement).disabled = !editor.can().undo()
-  ;($('[data-cmd="redo"]') as HTMLButtonElement).disabled = !editor.can().redo()
+  ;($('[data-cmd="undo"]') as HTMLButtonElement).disabled = collab.active ? !collab.canUndo() : !editor.can().undo()
+  ;($('[data-cmd="redo"]') as HTMLButtonElement).disabled = collab.active ? !collab.canRedo() : !editor.can().redo()
 }
 editor.on('transaction', updateToolbar)
 
@@ -1032,6 +1229,7 @@ const onSetting = (sel: string, fn: (el: HTMLInputElement & HTMLSelectElement) =
   $(sel).addEventListener('change', (e) => {
     fn(e.target as HTMLInputElement & HTMLSelectElement)
     applySettings()
+    pushMeta()
     scheduleSave()
   })
 onSetting('#set-paper', (el) => (settings.paper = el.value as DocSettings['paper']))
@@ -1114,8 +1312,8 @@ window.addEventListener('afterprint', () => {
 
 /* ------------------------------------------------------------------- boot */
 
-async function boot() {
-  applySettings()
+/** this browser's last project (or the welcome project the first time) */
+async function openLocal() {
   const last = await lastProjectId()
   const all = await listProjects()
   const id = last && all.some((p) => p.id === last) ? last : all[0]?.id
@@ -1128,6 +1326,17 @@ async function boot() {
     p.preamble = undefined
     await createAndOpen(p, data)
   }
+}
+
+async function boot() {
+  applySettings()
+  // a link to a shared session: #join=<host peer id>.<secret>
+  const invite = parseJoin(location.hash)
+  if (invite) {
+    if (await collab.join(invite)) return
+    history.replaceState(null, '', location.pathname + location.search)
+  }
+  await openLocal()
   editor.commands.focus('start')
 }
 boot()

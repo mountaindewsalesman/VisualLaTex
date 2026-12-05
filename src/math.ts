@@ -458,6 +458,25 @@ class SplitView {
   }
 }
 
+/*
+ * A remote change (a shared session) can make ProseMirror redraw the paragraph around a formula
+ * someone is editing, which replaces its math field. The new field takes over the focus and caret.
+ */
+type LiveMath = { display: boolean; latex: () => string; pos: () => number; take: (caret: number, unsaved: string | null) => void }
+const liveMath = new Set<LiveMath>()
+function handOff(display: boolean, latex: string, unsaved: string | null, at: number, caret: number) {
+  // the new view's DOM is in the document once ProseMirror's update has finished
+  queueMicrotask(() => {
+    const dist = (v: LiveMath) => Math.abs(v.pos() - at) + (v.latex() === latex ? 0 : 1000)
+    let best: LiveMath | null = null
+    for (const v of liveMath) {
+      if (v.display !== display || v.pos() < 0) continue
+      if (!best || dist(v) < dist(best)) best = v
+    }
+    if (best && dist(best) < 1000 + 64) best.take(caret, unsaved)
+  })
+}
+
 function makeMathView(display: boolean) {
   return ({ node, editor, getPos, decorations }: { node: PMNode; editor: Editor; getPos: () => number | undefined; decorations?: readonly Decoration[] }) => {
     let current = node
@@ -470,6 +489,7 @@ function makeMathView(display: boolean) {
     if (!display) mf.setAttribute('default-mode', 'inline-math')
     mf.addEventListener('mount', () => configureMathfield(mf), { once: true })
     mf.value = node.attrs.latex
+    if (!editor.isEditable) mf.readOnly = true
     dom.append(mf)
 
     // an inline formula the line breaker breaks across lines
@@ -724,13 +744,52 @@ function makeMathView(display: boolean) {
       }, 50)
     })
 
+    let lastPos = getPos() ?? -1
+    const live: LiveMath = {
+      display,
+      latex: () => mf.getValue(),
+      pos: () => getPos() ?? -1,
+      take: (caret, unsaved) => {
+        if (!mf.isConnected) return
+        // keys typed into the old field that did not reach the document yet
+        if (unsaved != null && unsaved !== current.attrs.latex) {
+          mf.setValue(unsaved, { silenceNotifications: true })
+          const pos = getPos()
+          if (typeof pos === 'number') view().dispatch(view().state.tr.setNodeAttribute(pos, 'latex', unsaved))
+        }
+        const sink = mf.shadowRoot?.querySelector('[part=keyboard-sink]') as HTMLElement | null
+        sink?.focus({ preventScroll: true })
+        mf.focus()
+        try {
+          mf.position = Math.min(caret, mf.lastOffset)
+        } catch {
+          /* ignore */
+        }
+      },
+    }
+    liveMath.add(live)
+    mf.addEventListener('focus', () => (lastPos = getPos() ?? lastPos))
+
     return {
       dom,
       update(n: PMNode, decos?: readonly Decoration[]) {
         if (n.type !== current.type) return false
+        lastPos = getPos() ?? lastPos
         const changed = n.attrs.latex !== current.attrs.latex
         current = n
-        if (mf.getValue() !== n.attrs.latex) mf.setValue(n.attrs.latex, { silenceNotifications: true })
+        if (mf.getValue() !== n.attrs.latex) {
+          // someone else changed the formula (a shared session) while this one edits it: keep the caret
+          if (mf.hasFocus()) {
+            const at = mf.position
+            mf.setValue(n.attrs.latex, { silenceNotifications: true })
+            try {
+              mf.position = Math.min(at, mf.lastOffset)
+            } catch {
+              /* the formula is shorter now */
+            }
+          } else mf.setValue(n.attrs.latex, { silenceNotifications: true })
+        }
+        if (mf.readOnly !== !editor.isEditable) mf.readOnly = !editor.isEditable
         if (split) {
           const want = splitOf(decos)
           if (changed) {
@@ -764,6 +823,13 @@ function makeMathView(display: boolean) {
       },
       ignoreMutation() {
         return true
+      },
+      destroy() {
+        liveMath.delete(live)
+        if (mf.hasFocus()) {
+          const v = mf.getValue()
+          handOff(display, v, v !== current.attrs.latex ? v : null, lastPos, mf.position)
+        }
       },
     }
   }

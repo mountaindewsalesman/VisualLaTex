@@ -16,7 +16,8 @@ A web-based, real-time **visual LaTeX editor**. There is no split screen between
 - **Spacing and document look.** `\vspace`, `\bigskip`, `\vfill` and `\\[2em]` show as real space; drag its lower edge or click its label to change it (or type `/vertical space`). Titles and headings follow the document class and heading packages: amsart's capitalised title and small-caps sections, revtex/IEEE "I. INTRODUCTION", acmart, `titlesec`, `sectsty` and `\renewcommand\thesection`. `\textsc` and `\MakeUppercase` are toolbar buttons.
 - **Any file in the project.** Each `.tex` file can be edited visually or as source (Visual / Source switch). PDFs open in a page viewer and render as figures; images, video and audio preview; text files open in a syntax-coloured editor. Pasted or dropped images always become project files.
 - **Dark mode, spell check, code colouring.** Light, dark or system theme for the app (pages stay white like paper). An English spell checker runs in a worker, ignores equations, code and LaTeX commands, and offers suggestions on right-click; words can be added to the document's own dictionary or to yours. Settings are split into this document and all documents. Code blocks and the LaTeX source view are syntax-coloured.
-- **Local storage.** Everything autosaves to the browser's IndexedDB. Nothing leaves your machine unless you download or export it.
+- **Live shared editing.** **Share** starts a session and gives an edit link and a view-only link (either can be renewed to revoke it). People who open a link pick a name and edit with you in real time, with coloured cursors and selections. The host's browser keeps the project; guests keep nothing on their device and can download a copy. The host sees who is in, can make someone a viewer or an editor, ban a name, or hand the session to another person (who then keeps the project). Browsers connect directly to each other (WebRTC); only the first contact goes through a PeerJS signalling server (`0.peerjs.com` unless `VITE_PEER_SERVER` is set at build time). Some networks block direct connections.
+- **Local storage.** Everything autosaves to the browser's IndexedDB. Nothing leaves your machine unless you download, export or share it.
 
 ## Use it
 
@@ -49,6 +50,7 @@ npm run build    # static site in dist/ (relative paths, host anywhere)
 | `src/latex-export.ts` | Document → LaTeX |
 | `src/latex-import.ts` | LaTeX → document (best-effort parser for common LaTeX) |
 | `src/storage.ts` | IndexedDB store for projects, assets and folders |
+| `src/collab/` | Shared editing: wire protocol and host rules, PeerJS transport, Yjs mirror of a project, host/guest sessions, Share UI |
 
 Built with [Tiptap](https://tiptap.dev)/ProseMirror and MathLive. The KaTeX fonts in `public/fonts` (SIL OFL) give the page its Computer Modern look.
 

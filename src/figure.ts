@@ -371,7 +371,15 @@ function makeFigureView({ node, editor, getPos }: { node: PMNode; editor: Editor
     sizeImage()
     dom.dataset.align = n.attrs.align
     dom.classList.toggle('is-float', !!floatSpec(n.attrs.float))
-    if (document.activeElement !== capInput) capInput.value = n.attrs.caption ?? ''
+    const cap = n.attrs.caption ?? ''
+    if (capInput.value !== cap) {
+      // a change from elsewhere (a shared session) while this caption is edited keeps the caret
+      if (document.activeElement === capInput) {
+        const at = capInput.selectionStart ?? cap.length
+        capInput.value = cap
+        capInput.setSelectionRange(Math.min(at, cap.length), Math.min(at, cap.length))
+      } else capInput.value = cap
+    }
     dom.classList.toggle('has-caption', !!n.attrs.caption)
     syncCaption(capNum)
     for (const [k, b] of Object.entries(alignBtns)) b.classList.toggle('active', k === n.attrs.align)

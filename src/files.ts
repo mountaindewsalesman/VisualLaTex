@@ -19,6 +19,8 @@ export interface FilesApp {
   insertInclude(path: string): void
   toast(msg: string): void
   download(name: string, data: BlobPart, type: string): void
+  /** a viewer of a shared project: files can be opened, not changed */
+  readOnly?(): boolean
 }
 
 const FOLDER_SVG = '<svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></svg>'
@@ -98,8 +100,10 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
     app.commit(opts)
     render()
   }
+  const ro = () => !!app.readOnly?.()
 
   const newTex = (dir: string) => {
+    if (ro()) return
     const p = app.project()!
     const path = uniquePath(p, joinPath(dir, 'untitled.tex'))
     p.files[path] = { kind: 'tex', content: emptyDoc() }
@@ -109,6 +113,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
     rename(path)
   }
   const newFolder = (dir: string) => {
+    if (ro()) return
     const p = app.project()!
     const path = uniquePath(p, joinPath(dir, 'folder'))
     p.dirs.push(path)
@@ -117,6 +122,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
     rename(path)
   }
   const pickUpload = (dir: string) => {
+    if (ro()) return
     uploadDir = dir
     upload.click()
   }
@@ -128,7 +134,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
 
   async function addFiles(dir: string, files: File[]) {
     const p = app.project()
-    if (!p) return
+    if (!p || ro()) return
     const added = addRawFiles(p, app.assets(), dir, await readDroppedFiles(files))
     collapsed.delete(dir)
     commit({ assets: true })
@@ -136,6 +142,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
   }
 
   const rename = (path: string) => {
+    if (ro()) return
     requestAnimationFrame(() => {
       const label = tree.querySelector(`[data-path="${CSS.escape(path)}"] .tree-name`) as HTMLElement | null
       if (!label) return
@@ -149,6 +156,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
   }
 
   const move = (from: string, to: string) => {
+    if (ro()) return
     const p = app.project()!
     if (to === from) return
     if (to.startsWith(from + '/')) return app.toast('A folder cannot go inside itself')
@@ -161,6 +169,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
   }
 
   const duplicate = (path: string) => {
+    if (ro()) return
     const p = app.project()!
     const copy = uniquePath(p, path)
     if (path in p.files) p.files[copy] = structuredClone(p.files[path])
@@ -173,6 +182,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
   }
 
   const remove = (path: string, isDir: boolean) => {
+    if (ro()) return
     const p = app.project()!
     if (path === p.main || (isDir && p.main.startsWith(path + '/'))) return app.toast('That holds the main file. Set another main file first.')
     const inside = isDir ? allPaths(p).filter((x) => x.startsWith(path + '/')).length : 0
@@ -193,6 +203,7 @@ export function createFilePanel(root: HTMLElement, app: FilesApp) {
 
   const menuFor = (path: string, kind: 'dir' | 'tex' | 'text' | 'asset'): MenuEntry[] => {
     const p = app.project()!
+    if (ro()) return kind === 'dir' ? [] : [{ label: kind === 'asset' ? 'Preview' : 'Open', action: () => app.open(path) }, { label: 'Download', action: () => downloadFile(path) }]
     if (kind === 'dir')
       return [
         { label: 'New .tex file here', action: () => newTex(path) },
