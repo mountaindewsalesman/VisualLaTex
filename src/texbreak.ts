@@ -1203,6 +1203,9 @@ export const TexBreak = Extension.create({
           decorations: (state) => key.getState(state),
         },
         view(view) {
+          // a new plugin view (the editor reconfigured, e.g. bound to a shared document) starts from empty
+          // decorations: lay out again even if the paragraphs are unchanged
+          last = ''
           const again = () => {
             fontCache.clear()
             fontGeneration++

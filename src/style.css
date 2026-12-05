@@ -985,6 +985,6 @@ body.collab-readonly #files-panel [data-act] { display: none; }
   background: var(--c); color: #fff; font: 600 11px/1.45 var(--ui); font-style: normal; letter-spacing: 0; text-indent: 0;
   padding: 0 4px; white-space: nowrap; user-select: none; pointer-events: none;
 }
-.collab-sel { mix-blend-mode: multiply; }
-[data-theme='dark'] .collab-sel { mix-blend-mode: screen; }
+/* a translucent background over the text: no blend mode (in the dark theme the pages stay white, and
+   'screen' turned the selected text white on white) */
 @media print { .collab-caret, .collab-caret::after { display: none !important; } .collab-sel { background: none !important; } }
