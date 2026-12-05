@@ -285,6 +285,7 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
   counter-reset: sec subsec subsubsec eq fig fn fnsym tab;
   caret-color: #000;
 }
+#pages:not(.measuring) .ProseMirror > .tp-first { margin-top: var(--tp-mt) !important; }
 #pages:not(.measuring) .ProseMirror > .pb, #pages:not(.measuring) .ProseMirror .pb-in { margin-top: var(--pb) !important; }
 /* a paragraph split between pages: the space carrying its remaining lines over */
 .pgap { user-select: none; }
@@ -842,7 +843,7 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
   .ProseMirror .page-break::after, .ProseMirror .is-empty::before { display: none; }
   #editor .ProseMirror { caret-color: transparent; }
   /* margins straddling a page break get truncated when printing: force the break instead */
-  #pages:not(.measuring) .ProseMirror > .pb { break-before: page; margin-top: var(--margin) !important; }
+  #pages:not(.measuring) .ProseMirror > .pb { break-before: page; margin-top: calc(var(--margin) + var(--pb-extra, 0px)) !important; }
   .ProseMirror > * { break-inside: avoid; }
   .ProseMirror > p:has(.pgap) { break-inside: auto; orphans: 1; widows: 1; }
   /* an environment or a list split between pages (pages.ts: splitContainer) */

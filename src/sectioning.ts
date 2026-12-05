@@ -213,3 +213,50 @@ export function planAbstract(z: StdSize, zk: 10 | 11 | 12) {
   const ts = TOPSEP[zk]
   return { size: ss, lineHeight: bss, headGap: ts[0] - 0.5 * quadBx, topsep: ts }
 }
+
+/**
+ * \chapter of report.cls and book.cls (\@makechapterhead, \@makeschapterhead):
+ *
+ *   \clearpage (\cleardoublepage in book) \thispagestyle{plain} \@afterindentfalse
+ *   \vspace*{50\p@}
+ *   {\parindent \z@ \raggedright \normalfont
+ *     \huge\bfseries \@chapapp\space \thechapter \par\nobreak \vskip 20\p@     (numbered chapters only)
+ *     \interlinepenalty\@M \Huge \bfseries #1\par\nobreak \vskip 40\p@}
+ *
+ * \vspace* is an empty \vbox{} (the page's first box, so at \topskip) and a glue that is not discarded:
+ * the first baseline is \topskip + 50pt + \baselineskip of its size below the top of the text area.
+ */
+export interface ChapterPlan {
+  tag: { size: number; lineHeight: number }
+  title: { size: number; lineHeight: number }
+  /** margin-top (pt) of the heading at the top of a page, with and without the "Chapter N" line */
+  marginTop: number
+  marginTopStar: number
+  /** between the "Chapter N" line and the title (pt) */
+  tagGap: number
+  /** below the title: 40pt and the first line's baselineskip */
+  marginBottom: number
+  /** \vskip 40pt then a heading that has no beforeskip right after one: its margin-top (pt) per section level */
+  after: Record<'section' | 'subsection' | 'subsubsection', number>
+}
+
+export function planChapter(z: StdSize): ChapterPlan {
+  const [sh, bsh] = z.huge
+  const [sH, bsH] = z.Huge
+  const [nS, nBS] = z.normalsize
+  const top = z.topskip + 50
+  const bTitle = below(bsH, sH, true)
+  const after = (k: 'section' | 'subsection' | 'subsubsection') => {
+    const [s, bs] = z[SECTION_SPECS[k].size]
+    return 40 + bs - bTitle - above(bs, s, true)
+  }
+  return {
+    tag: { size: sh, lineHeight: bsh },
+    title: { size: sH, lineHeight: bsH },
+    marginTop: top + bsh - above(bsh, sh, true),
+    marginTopStar: top + bsH - above(bsH, sH, true),
+    tagGap: 20 + bsH - below(bsh, sh, true) - above(bsH, sH, true),
+    marginBottom: 40 + below(nBS, nS) - bTitle,
+    after: { section: after('section'), subsection: after('subsection'), subsubsection: after('subsubsection') },
+  }
+}

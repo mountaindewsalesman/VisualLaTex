@@ -1,6 +1,6 @@
 import { theoremCounterCss } from './envs'
 import { parseLength } from './vspace'
-import { PX, STD_SIZE, above, below, planAbstract, planHeading, planHeadingAfterHeading, planRunIn, planTitle } from './sectioning'
+import { PX, STD_SIZE, TOPSEP, above, below, planAbstract, planHeading, planHeadingAfterHeading, planChapter, planRunIn, planTitle } from './sectioning'
 
 /*
  * How the document class and heading packages style titles and headings, so
@@ -296,7 +296,11 @@ export function bodyCss(preamble: string): string {
   const quad = fn[0] === 8 ? 1.062515 : fn[0] === 9 ? 1.027771 : 1.000003
   if (std) r.push(`#pages .footnotes .fn { text-indent: 0; } #pages .footnotes .fn sup { display: inline-block; box-sizing: border-box; width: ${((1.8 * quad * fn[0] * 96) / 72.27).toFixed(3)}px; margin: 0; text-align: right; line-height: 0; }`)
   if (ams) r.push(`#pages .footnotes .fn { text-indent: 0; } #pages .footnotes .fn sup { margin: 0 0 0 ${((12 * 96) / 72.27).toFixed(3)}px; }`)
-  if (std) r.push(...standardClassCss(S, size, fontPx))
+  const chapterClass = /^(report|book|extreport)$/.test(cls?.[2]?.trim() ?? '')
+  // report and book set \maketitle on a page of its own (\if@titlepage); article does with the titlepage option
+  const opts = cls?.[1] ?? ''
+  const titlepage = chapterClass ? !/\bnotitlepage\b/.test(opts) : /\btitlepage\b/.test(opts)
+  if (std) r.push(...standardClassCss(S, size, fontPx, chapterClass, titlepage))
   if (ams) {
     // amsart's \\maketitle: title on a 42pt \\topskip, authors 30pt below in \\footnotesize, then the
     // \\Small abstract between 3pc margins (calibrated against pdflatex)
@@ -349,7 +353,7 @@ const STD_SKIP: Record<number, number> = { 9: 11, 10: 12, 10.95: 13.6, 12: 14.5,
  * against pdflatex output).
  */
 export const STD_TUNE = { listTop: 0.96, listBottom: 0.65, item: 0.96 }
-function standardClassCss(S: string, size: number, fontPx: number): string[] {
+function standardClassCss(S: string, size: number, fontPx: number, chapters: boolean, titlepage: boolean): string[] {
   const z = STD_SIZES[size >= 12 ? 12 : size === 11 ? 11 : 10]
   const body = size >= 12 ? 12 : size === 11 ? 10.95 : 10
   const em = (pt: number) => `${Math.round((pt / body) * 1000) / 1000}em`
@@ -383,7 +387,8 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
   // how much lower a heading's baseline sits in its line box than a body line's (calibrated)
   const bodyLh = ({ 10: 12, 10.95: 13.6, 12: 14.5 } as Record<number, number>)[body]
   const topAdj = (pt: number, lineH: number) => `${Math.round(((lineH * pt - bodyLh) / 2 + 0.388 * (pt - body)) * (96 / 72.27) * 100) / 100}px`
-  return [
+  const out = [
+    ...(chapters ? chapterCss(S, Z, P) : []),
     // \maketitle (sectioning.ts planTitle): \vskip 2em, {\LARGE title}, \vskip 1.5em, {\large authors}, \vskip 1em, {\large date},
     // then \end{center}'s \topsep+\partopsep and \vskip 1.5em. Margins give the baseline distances of that vertical list.
     `${S} .doc-title { font-size: ${em(TP.title.size)}; ${lmFont(TP.title.size)}; font-weight: 400; line-height: ${pxp(TP.title.lineHeight)}; margin: ${pxp(TP.title.marginTop)} 0 0; }`,
@@ -453,5 +458,67 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
       ]
     }),
   ]
+  return titlepage ? [...out, ...titlepageCss(S, Z, zk)] : out
 }
 
+
+/**
+ * report and book: \chapter heads (sectioning.ts planChapter), section numbers "1.2" (\thesection is
+ * \thechapter.\arabic{section}), and secnumdepth 2: \subsubsection, \paragraph and \subparagraph are unnumbered.
+ */
+function chapterCss(S: string, Z: (typeof STD_SIZE)[10], P: Record<'section' | 'subsection' | 'subsubsection', ReturnType<typeof planHeading>>): string[] {
+  const C = planChapter(Z)
+  const f = (v: number) => `${Math.round(v * PX * 1000) / 1000}px`
+  const N = `#pages.numbered-sections ${S.replace('#pages ', '')}`
+  const H = `${S} h1[data-cmd="chapter"]`
+  return [
+    `${S} { counter-reset: sec subsec subsubsec eq fig fn fnsym tab chap; }`,
+    `${H} { font-size: ${C.title.size / Z.body}em; ${lmFont(C.title.size)}; line-height: ${f(C.title.lineHeight)}; text-align: left; margin: ${f(C.marginTopStar)} 0 ${f(C.marginBottom)}; }`,
+    // the "Chapter N" line is set \huge, 20pt above the title
+    `${N} h1[data-cmd="chapter"]:not([data-star]) { counter-increment: chap; counter-set: sec 0 subsec 0 subsubsec 0; margin-top: ${f(C.marginTop)}; }`,
+    `${N} h1[data-cmd="chapter"]:not([data-star])::before { content: 'Chapter ' counter(chap); display: block; margin: 0 0 ${f(C.tagGap)}; font-size: ${C.tag.size / C.title.size}em; line-height: ${f(C.tag.lineHeight)}; }`,
+    `${N} h1:not([data-cmd])::before { content: counter(chap) '.' counter(sec); }`,
+    `${N} h2::before { content: counter(chap) '.' counter(sec) '.' counter(subsec); }`,
+    `${N} h3:not([data-cmd])::before { content: none !important; }`,
+    `${S} > h1[data-cmd="chapter"]:first-child { margin-top: ${f(C.marginTopStar)} !important; }`,
+    `${N} > h1[data-cmd="chapter"]:not([data-star]):first-child { margin-top: ${f(C.marginTop)} !important; }`,
+    // (pages.ts starts every chapter on a new page and counts the head's own margin, the \vspace*{50pt}, as part of it)
+    // a section right after a chapter head: no beforeskip, the head's \vskip 40pt and the section's \baselineskip
+    `${S} h1[data-cmd="chapter"] + h1:not([data-cmd]) { margin-top: ${f(C.after.section)}; }`,
+    `${S} h1[data-cmd="chapter"] + h2:not([data-cmd]) { margin-top: ${f(C.after.subsection)}; }`,
+  ]
+}
+
+/**
+ * \maketitle and abstract of the titlepage option (report and book always, article with the option); the titlepage
+ * environment sets  \null\vfil … \vfil\null  and \newpage adds a \vfil: pages.ts puts a third of the free space above.
+ *
+ *   \null\vfil \vskip 60\p@ \begin{center}
+ *     {\LARGE \@title \par} \vskip 3em  {\large \lineskip .75em \begin{tabular}[t]{c}\@author\end{tabular}\par}
+ *     \vskip 1.5em  {\large \@date}
+ *   \end{center}\par \@thanks \vfil\null
+ *   abstract: \null\vfil  \begin{center}\bfseries Abstract\end{center}  text  \par\vfil\null
+ */
+function titlepageCss(S: string, Z: (typeof STD_SIZE)[10], zk: 10 | 11 | 12): string[] {
+  const f = (v: number) => `${Math.round(v * PX * 1000) / 1000}px`
+  const [sL, bsL] = Z.LARGE
+  const [sl, bsl] = Z.large
+  const [nS, nBS] = Z.normalsize
+  const TP0 = TOPSEP[zk][0]
+  const bDate = below(bsl, sl)
+  const lasts = ['.doc-title', 'p[data-role="author"]', 'p[data-role="date"]']
+  // :not(.tp-bump) only raises specificity over the article rules; the .pb/.tp-first margins are !important and win when printing,
+  // while the measuring pass (which disables them) must see these natural margins
+  return [
+    `#pages { --titlepage: 1; --tp-tail-title: ${f(TP0 + nBS - bDate)}; --tp-tail-abs: ${f(nBS - below(nBS, nS))}; }`,
+    `${S} .doc-title:not(.tp-bump) { margin: ${f(Z.topskip + 60 + bsL - above(bsL, sL))} 0 0; }`,
+    `${S} p[data-role="author"] { margin-top: ${f(3 * Z.em + bsl - below(bsL, sL) - above(bsl, sl))}; }`,
+    `${S} p[data-role="author"] + p[data-role="date"], ${S} p[data-role="date"] { margin-top: ${f(above(bsl, sl) - 0.7 * bsl + 1.5 * Z.em + 1 + 0.683 * sl - above(bsl, sl))}; }`,
+    // no space-after rules: whatever follows starts a new page
+    ...lasts.map((sel) => `${S} ${sel} { margin-bottom: 0; padding-bottom: 0; }`),
+    // the abstract page: a centred bold heading and ordinary paragraphs at full width
+    `${S} .env-block[data-env="abstract"]:not(.tp-bump) { margin: ${f(Z.topskip + TP0 + nBS - above(nBS, nS, true))} 0 0; font-size: 1em; line-height: ${f(nBS)}; ${lmFont(nS)}; }`,
+    `${S} .env-block[data-env="abstract"] > .env-head { margin-bottom: ${f(TP0)}; }`,
+    `${S} .env-block[data-env="abstract"] > .env-body > p { text-indent: var(--parindent); }`,
+  ]
+}

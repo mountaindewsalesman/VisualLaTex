@@ -86,6 +86,10 @@ interface Break {
   top?: number
   /** a break before a block inside a container (an environment, a list) rather than a top-level one */
   nested?: boolean
+  /** space that belongs to the block itself and stays at the top of the page (a chapter's \\vspace*, a title page's gap); in print it is added to the margin */
+  extra?: number
+  /** the document's first block, moved down by its own space (no page break before it) */
+  first?: boolean
 }
 
 /** blocks whose children (paragraphs, displays, lists) can be set on different pages, as LaTeX does */
@@ -113,6 +117,8 @@ interface Item {
   bottom: number
   manual: boolean
   keepWithNext: boolean
+  /** its natural margin-top (measured without the page breaks' margins) */
+  marginTop: number
   notes: Note[]
 }
 
@@ -598,6 +604,7 @@ export function createPagination(opts: {
         bottom: el.offsetTop + el.offsetHeight,
         manual: node.type.name === 'pageBreak',
         keepWithNext: node.type.name === 'heading' || node.type.name === 'title',
+        marginTop: parseFloat(getComputedStyle(el).marginTop) || 0,
         notes: opts.notes ? opts.notes(node, counter) : [],
       })
     })
@@ -669,6 +676,26 @@ export function createPagination(opts: {
     const fs = parseFloat(pcs.fontSize) || 16
     const lhPx = parseFloat(pcs.lineHeight) || fs * 1.2
     const lineDepth = Math.max(0, (lhPx - 1.417 * fs) / 2 + 0.29 * fs)
+    // \maketitle in report/book (a titlepage) and the report's abstract page are set between \null\vfil … \vfil\null and
+    // \newpage's \vfil: three equal stretches, one above the block and two below, so it starts a third of the free space down
+    const tpOn = getComputedStyle(view.dom).getPropertyValue('--titlepage').trim() === '1'
+    const tpGroup = (el: HTMLElement) => (el.matches('.doc-title, p[data-role]') ? 'title' : el.matches('.env-block[data-env="abstract"]') ? 'abstract' : null)
+    const tpGap = new Map<number, number>()
+    if (tpOn) {
+      for (let i = 0; i < items.length; i++) {
+        const kind = tpGroup(items[i].el)
+        if (!kind || (i > 0 && tpGroup(items[i - 1].el) === kind)) continue
+        let j = i
+        while (j + 1 < items.length && tpGroup(items[j + 1].el) === kind) j++
+        const cs = getComputedStyle(view.dom)
+        const tail = parseFloat(cs.getPropertyValue(kind === 'title' ? '--tp-tail-title' : '--tp-tail-abs')) || 0
+        const own = items.slice(i, j + 1).reduce((a, it) => a + it.notes.reduce((b, n) => b + n.h, 0), 0)
+        const avail = limit(0, own) - contentTop(0)
+        const end = items[i].marginTop + (items[j].bottom - items[i].top) + tail
+        tpGap.set(i, Math.max(0, (avail - end) / 3))
+        i = j
+      }
+    }
     let offset = 0
     let prevBottom = 0
     let forceNext = false
@@ -683,9 +710,21 @@ export function createPagination(opts: {
       if (it.keepWithNext && next && !next.manual) h = next.top - it.top + Math.min(next.bottom - next.top, 40)
       const k = Math.floor(top / pitch)
       let target: number | null = null
+      // \chapter and \part start a page (\clearpage); its head keeps its own space above (\vspace*{50pt})
+      const chapter = it.node.type.name === 'heading' && /^(chapter|part)$/.test(it.node.attrs.cmd ?? '')
+      const tpAt = tpGap.get(i)
+      let extra = chapter ? it.marginTop : 0
+      if (tpAt !== undefined) extra = it.marginTop + tpAt
       if (forceNext) {
-        target = contentTop(breakPage + 1)
+        target = contentTop(breakPage + 1) + extra
         forceNext = false
+      } else if ((chapter || tpAt !== undefined) && i > 0) {
+        const prevPage = Math.max(0, Math.floor((prevBottom + offset - 1) / pitch))
+        target = contentTop(prevPage + 1) + extra
+      } else if (tpAt !== undefined) {
+        // the document's first block: its space above is the gap
+        breaks.push({ pos: it.pos, margin: Math.round((it.marginTop + tpAt) * 10) / 10, first: true })
+        offset += tpAt
       } else if (top < contentTop(k) - 0.5 && i > 0) {
         // landed in a top margin / gap after an oversized block
         target = contentTop(k)
@@ -707,7 +746,7 @@ export function createPagination(opts: {
       }
       if (target !== null && i > 0) {
         const margin = target - prevBottom - offset
-        breaks.push({ pos: it.pos, margin: Math.round(margin * 10) / 10 })
+        breaks.push({ pos: it.pos, margin: Math.round(margin * 10) / 10, ...(extra ? { extra } : {}) })
         startPage(Math.floor(target / pitch), it.top)
         offset += target - top
       }
@@ -722,6 +761,13 @@ export function createPagination(opts: {
         forceNext = true
         breakPage = Math.floor((it.top + offset) / pitch)
         // \\newpage fills the rest of the page (\\vfil): its notes stay at the bottom
+        ends[breakPage] = Infinity
+      }
+      // the page after a title page or abstract page starts (\newpage)
+      if (tpOn && tpGroup(it.el) && !(items[i + 1] && tpGroup(items[i + 1].el) === tpGroup(it.el))) {
+        forceNext = true
+        breakPage = Math.floor((it.top + offset) / pitch)
+        // \newpage fills the page: its notes stay at the bottom
         ends[breakPage] = Infinity
       }
       prevBottom = it.bottom
@@ -926,7 +972,8 @@ export function createPagination(opts: {
                 }
                 const node = state.doc.nodeAt(b.pos)
                 if (!node) return []
-                const attrs = { class: b.nested ? 'pb-in' : 'pb', style: `--pb:${b.margin}px` }
+                if (b.first) return [Decoration.node(b.pos, b.pos + node.nodeSize, { class: 'tp-first', style: `--tp-mt:${b.margin}px` })]
+                const attrs = { class: b.nested ? 'pb-in' : 'pb', style: `--pb:${b.margin}px${b.extra ? `;--pb-extra:${b.extra}px` : ''}` }
                 const out = [Decoration.node(b.pos, b.pos + node.nodeSize, attrs)]
                 // a run-in head (\paragraph) floats beside the paragraph after it: both move down together
                 const end = b.pos + node.nodeSize
