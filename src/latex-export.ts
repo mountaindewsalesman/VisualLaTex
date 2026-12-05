@@ -296,17 +296,56 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
     }
     case 'table': {
       const rows = n.content ?? []
-      const cols = Math.max(1, ...rows.map((r) => (r.content ?? []).reduce((a, c) => a + (c.attrs?.colspan ?? 1), 0)))
+      const spanOf = (c: JSONContent) => c.attrs?.colspan ?? 1
+      const cols = Math.max(1, ...rows.map((r) => (r.content ?? []).reduce((a, c) => a + spanOf(c), 0)))
+      const letter = (c: JSONContent) => {
+        const w = c.attrs?.pw
+        if (w) return `p{${w}}`
+        const al = c.attrs?.align
+        return al === 'center' ? 'c' : al === 'right' ? 'r' : 'l'
+      }
+      // the column spec comes from a row without merged cells (the widest otherwise)
+      const plain = rows.find((r) => (r.content ?? []).length === cols && (r.content ?? []).every((c) => spanOf(c) === 1))
+      const specRow = plain ?? rows[0]
+      const specCells = specRow?.content ?? []
+      const cellSpec = (c: JSONContent, last: boolean) => `${c.attrs?.bl === false ? '' : '|'}${letter(c)}${last && c.attrs?.br !== false ? '|' : ''}`
+      const colSpecs = specCells.map((c, i) => cellSpec(c, i === specCells.length - 1))
+      const spec = colSpecs.join('') || 'l'
+      const ruleCmd = (t: string) => (t === 'h' ? '\\hline' : t === 'top' ? '\\toprule' : t === 'mid' ? '\\midrule' : t === 'bot' ? '\\bottomrule' : '')
       const lines = rows.map((r) => {
-        const cells = (r.content ?? []).map((c) => {
+        const rc = r.content ?? []
+        let col = 1
+        const clines: string[] = []
+        const cells = rc.map((c, ci) => {
           const txt = (c.content ?? []).map((p) => (p.type === 'paragraph' ? inline(p.content, ctx) : block(p, ctx, settings))).join(' ')
           const body = c.type === 'tableHeader' && txt ? `\\textbf{${txt}}` : txt
-          const span = c.attrs?.colspan ?? 1
-          return span > 1 ? `\\multicolumn{${span}}{|l|}{${body}}` : body
+          const span = spanOf(c)
+          if (c.attrs?.ct) clines.push(`\\cline{${col}-${col + span - 1}}`)
+          const mine = cellSpec(c, ci === rc.length - 1)
+          const colSpec = colSpecs[plain ? col - 1 : ci]
+          col += span
+          return span === 1 && mine === colSpec ? body : `\\multicolumn{${span}}{${mine}}{${body}}`
         })
-        return `${cells.join(' & ')} \\\\ \\hline`
+        const rules = String(r.attrs?.rules ?? 'h')
+          .split(' ')
+          .map(ruleCmd)
+          .filter(Boolean)
+        return [...rules, ...clines].map((x) => `${x}\n`).join('') + `${cells.join(' & ')} \\\\`
       })
-      return `\\begin{center}\n\\begin{tabular}{|${'l|'.repeat(cols)}}\n\\hline\n${lines.join('\n')}\n\\end{tabular}\n\\end{center}`
+      const end = String(n.attrs?.end ?? 'h')
+        .split(' ')
+        .map(ruleCmd)
+        .filter(Boolean)
+        .join('\n')
+      const tab = `\\begin{tabular}{${spec}}\n${lines.join('\n')}${end ? `\n${end}` : ''}\n\\end{tabular}`
+      const place = n.attrs?.place ?? 'center'
+      if (n.attrs?.float) {
+        const cap = n.attrs?.caption ? `\n\\caption{${String(n.attrs.caption).replace(/([&%$#_])/g, '\\$1')}}` : ''
+        const lab = n.attrs?.label ? `\n\\label{${n.attrs.label}}` : ''
+        return `\\begin{table}[h]\n${place === 'center' ? '\\centering\n' : ''}${tab}${cap}${lab}\n\\end{table}`
+      }
+      if (place === 'center') return `\\begin{center}\n${tab}\n\\end{center}`
+      return place === 'left' ? `\\noindent${tab}` : tab
     }
     default:
       return blocks(n.content, ctx, settings)
