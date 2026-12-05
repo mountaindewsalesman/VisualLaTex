@@ -711,20 +711,40 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
   const head = !el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : null
   const thm = head?.classList.contains('env-head') && intrude > 0 ? head.querySelector('.thm-head:not(.proof-head)') : null
   if (amsthm && thm) headGlue(items, thm)
+  let labelText = ''
+  let labelFont: Font = fontOf(el)
   node.forEach((child, offset) => {
     const at = pos + 1 + offset
     if (child.isText) {
       const dom = view.domAtPos(at + 1)
       const host = dom.node.nodeType === 3 ? dom.node.parentElement : (dom.node as Element)
-      b.text(child.text!, fontOf(host ?? el), at)
-      // a description's label (\\descriptionlabel) is followed by \\labelsep, an unbreakable gap in the label box;
-      // amsart ends the label with a colon
-      const label = host?.closest('.desc-label')
-      if (label && !(offset + 1 < node.childCount && node.child(offset + 1).marks.some((m) => m.type.name === 'descLabel'))) {
-        if (getComputedStyle(label, '::after').content.includes(':')) b.text(':', fontOf(label as HTMLElement), at + child.nodeSize)
-        b.interrupt()
-        items.push({ k: 'box', w: parseFloat(getComputedStyle(label).paddingRight) || 0 })
+      // a description's label is one hbox (\\descriptionlabel in \\@labels): unbreakable, its spaces natural, then
+      // \\hskip\\labelsep (amsart ends the label with a colon)
+      const label = host?.closest('.desc-label') as HTMLElement | null
+      if (label) {
+        labelText += child.text!
+        labelFont = fontOf(host ?? el)
+        if (!(offset + 1 < node.childCount && node.child(offset + 1).marks.some((m) => m.type.name === 'descLabel'))) {
+          if (getComputedStyle(label, '::after').content.includes(':')) labelText += ':'
+          const f = labelFont
+          const parts = labelText.split(' ')
+          const pad = parseFloat(getComputedStyle(label).paddingRight) || 0
+          let w = (parts.length - 1) * f.space + pad
+          let cw = (parts.length - 1) * f.adv + pad
+          for (const x of parts) {
+            if (!x) continue
+            const m = textWidth(f, x)
+            w += m.w
+            cw += m.cw
+          }
+          b.interrupt()
+          items.push({ k: 'box', w, cw })
+          b.sf = 1000
+          labelText = ''
+        }
+        return
       }
+      b.text(child.text!, fontOf(host ?? el), at)
       return
     }
     if (child.type.name === 'hardBreak') {
