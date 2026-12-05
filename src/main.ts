@@ -819,6 +819,9 @@ const onMenuAction = (e: Event) => {
 $('#save-menu').addEventListener('click', onMenuAction)
 $('#export-menu').addEventListener('click', onMenuAction)
 
+/** the largest zip posted to Overleaf (tested: 1.08 MB arrives, 3.97 MB is refused) */
+const OVERLEAF_MAX = 1_200_000
+
 function openInOverleaf() {
   const files = projectToFiles(project, assets)
   const form = document.createElement('form')
@@ -840,6 +843,20 @@ function openInOverleaf() {
   } else {
     // a project of several files goes as one zip, which Overleaf unpacks (it finds the main file itself)
     const zip = zipSync(Object.fromEntries(paths.map((p) => [p, files[p]])))
+    // Overleaf refuses a posted project much over 1 MB (a 1 MB image arrives, a 4 MB one does not):
+    // a bigger one is downloaded, to upload in Overleaf
+    if (zip.length > OVERLEAF_MAX) {
+      const mb = (zip.length / 1e6).toFixed(1)
+      const ok = window.confirm(
+        `This project is ${mb} MB, too large to send to Overleaf directly (it takes about 1 MB).\n\n` +
+          'Download it as a .zip and open Overleaf? There, choose New project → Upload project and pick the .zip.',
+      )
+      if (ok) {
+        download(`${safeName(project.name) || 'project'}.zip`, zip as BlobPart, 'application/zip')
+        window.open('https://www.overleaf.com/project', '_blank', 'noopener')
+      }
+      return
+    }
     let bin = ''
     for (let i = 0; i < zip.length; i += 0x8000) bin += String.fromCharCode(...zip.subarray(i, i + 0x8000))
     add('snip_uri', `data:application/zip;base64,${btoa(bin)}`)
