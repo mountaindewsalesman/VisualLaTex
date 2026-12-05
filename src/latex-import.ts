@@ -164,6 +164,56 @@ function splitTop(s: string, sep: RegExp): string[] {
   return parts
 }
 
+
+export interface ColSpec {
+  align: 'left' | 'center' | 'right' | 'justify'
+  pw: string | null
+  bl: boolean
+  br: boolean
+}
+
+/** A tabular column spec ("|l|c|p{3cm}|", "*{3}{c}") as one entry per column; rules are kept on the left side of a column (the last one also on its right). */
+export function parseColSpec(spec: string): ColSpec[] {
+  const cols: ColSpec[] = []
+  let rule = false
+  const expand = (t: string): string => t.replace(/\*\{(\d+)\}\{([^{}]*)\}/g, (_m, n, sub) => sub.repeat(Number(n)))
+  const t = expand(expand(spec))
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i]
+    if (c === '|') rule = true
+    else if (c === '@' || c === '!' || c === '>' || c === '<') {
+      if (t[i + 1] === '{') i = matchClose(t, i + 1)
+    } else if (c === 'p' || c === 'm' || c === 'b' || c === 'X' || c === 'l' || c === 'c' || c === 'r' || c === 'L' || c === 'C' || c === 'R') {
+      let pw: string | null = null
+      if ((c === 'p' || c === 'm' || c === 'b') && t[i + 1] === '{') {
+        const e = matchClose(t, i + 1)
+        pw = t.slice(i + 2, e).trim()
+        i = e
+      }
+      const align = c === 'l' || c === 'L' ? 'left' : c === 'c' || c === 'C' ? 'center' : c === 'r' || c === 'R' ? 'right' : 'justify'
+      cols.push({ align, pw, bl: rule, br: false })
+      rule = false
+    }
+  }
+  if (cols.length && rule) cols[cols.length - 1].br = true
+  return cols
+}
+
+/** The rules of a row's lead-in (\hline, \cline, booktabs) and what is left of the row. */
+function leadRules(row: string): { rules: string[]; clines: string[]; rest: string } {
+  const rules: string[] = []
+  const clines: string[] = []
+  let rest = row
+  for (;;) {
+    const m = /^\s*\\(hline|toprule|midrule|bottomrule|cline|cmidrule)(?![a-zA-Z])\s*(?:\[[^\]]*\])?(?:\([^)]*\))?(?:\{([^}]*)\})?/.exec(rest)
+    if (!m) break
+    rest = rest.slice(m[0].length)
+    if (m[1] === 'cline' || m[1] === 'cmidrule') clines.push(m[2] ?? '')
+    else rules.push(m[1] === 'hline' ? 'h' : m[1] === 'toprule' ? 'top' : m[1] === 'midrule' ? 'mid' : 'bot')
+  }
+  return { rules, clines, rest }
+}
+
 function stylesToMarks(st: Style): JSONContent['marks'] {
   const marks: NonNullable<JSONContent['marks']> = []
   if (st.bold) marks.push({ type: 'bold' })
@@ -814,6 +864,28 @@ class Parser {
       case 'figure':
       case 'table':
       case 'wrapfigure': {
+        if (base === 'table' && /\\begin\{(tabular|tabularx|array)\}/.test(body) && !/\\includegraphics|\\begin\{subfigure\}|\\subfloat|\\begin\{longtable\}/.test(body)) {
+          let inner = body.replace(/^\s*\[[^\]]*\]/, '')
+          const tLabel = /\\label\{([^}]*)\}/.exec(inner)?.[1]
+          let tCap = ''
+          const tc = /\\caption(?:\[[^\]]*\])?\{/.exec(inner)
+          if (tc) {
+            const cs = tc.index + tc[0].length - 1
+            const ce = matchClose(inner, cs)
+            tCap = inner.slice(cs + 1, ce).replace(/\\label\{[^}]*\}/g, '').trim()
+            inner = inner.slice(0, tc.index) + inner.slice(ce + 1)
+          }
+          inner = inner.replace(/\\label\{[^}]*\}/g, '')
+          const centered = /\\centering/.test(inner)
+          const blocks = this.subBlocks(inner, st, centered ? 'center' : 'left')
+          const tbl = blocks.find((x) => x.type === 'table')
+          if (tbl) {
+            tbl.attrs = { ...tbl.attrs, float: true, ...(tCap ? { caption: tCap.replace(/\\([&%$#_{}])/g, '$1') } : {}), ...(tLabel ? { label: tLabel } : {}) }
+            this.flush()
+            this.blocks.push(tbl)
+            return
+          }
+        }
         if (!/\\includegraphics|\\begin\{(tabular|tabularx|longtable|array)\}/.test(body) || /\\begin\{subfigure\}|\\subfloat/.test(body)) {
           this.raw(raw || `\\begin{${env}}${body}\\end{${env}}`, false)
           return
@@ -841,37 +913,74 @@ class Parser {
         let b = body
         if (base === 'tabularx') b = b.replace(/^\s*\{[^}]*\}/, '')
         b = b.replace(/^\s*(\[[^\]]*\])?\s*\{/, '{')
+        let specText = ''
         if (b.trimStart().startsWith('{')) {
           const start = b.indexOf('{')
-          b = b.slice(matchClose(b, start) + 1)
+          const close = matchClose(b, start)
+          specText = b.slice(start + 1, close)
+          b = b.slice(close + 1)
         }
-        b = b.replace(/\\(hline|toprule|midrule|bottomrule)/g, '').replace(/\\cline\{[^}]*\}/g, '')
-        const rows = splitTop(b, /\\\\(\[[^\]]*\])?/g)
-          .map((r) => r.trim())
-          .filter((r) => r)
-        const cellRows = rows.map((r) => splitTop(r, /&/g))
-        if (!cellRows.length) return
-        const content = cellRows.map((cells, ri) => ({
-          type: 'tableRow',
-          content: cells.map((cell) => {
+        const spec = parseColSpec(specText)
+        b = b.replace(/\\(endhead|endfirsthead|endfoot|endlastfoot)\b/g, '').replace(/\\noalign\{[^{}]*\}/g, '')
+        const parts = splitTop(b, /\\\\(\[[^\]]*\])?/g)
+        const rowsIn: { rules: string[]; clines: string[]; cells: string[] }[] = []
+        let end: string[] = []
+        parts.forEach((part, k) => {
+          const lead = leadRules(part)
+          if (!lead.rest.trim()) {
+            if (k === parts.length - 1) end = lead.rules
+            return
+          }
+          rowsIn.push({ rules: lead.rules, clines: lead.clines, cells: splitTop(lead.rest.trim(), /&/g) })
+        })
+        if (!rowsIn.length) return
+        const content = rowsIn.map((row, ri) => {
+          let col = 0
+          let pendingBl = false
+          const cells = row.cells.map((cell) => {
             let txt = cell.trim()
-            const mc = /^\\multicolumn\{(\d+)\}\{[^}]*\}\{([\s\S]*)\}$/.exec(txt)
+            const mc = /^\\multicolumn\{(\d+)\}\{([^}]*)\}\{([\s\S]*)\}$/.exec(txt)
             let colspan = 1
+            let cs: ColSpec | undefined = spec[col]
             if (mc) {
               colspan = parseInt(mc[1])
-              txt = mc[2]
+              txt = mc[3]
+              cs = parseColSpec(mc[2])[0] ?? cs
             }
+            const first = col
+            const bl0 = pendingBl
+            pendingBl = false
+            col += colspan
+            const lastCol = col >= spec.length
             const inl = this.inlineTrim(txt, st)
             const allBold = ri === 0 && inl.length > 0 && inl.every((n) => n.marks?.some((m) => m.type === 'bold'))
             if (allBold) inl.forEach((n) => (n.marks = n.marks?.filter((m) => m.type !== 'bold')))
+            // a rule between two columns is drawn once, as the left rule of the right one
+            if (mc && cs?.br && !lastCol) pendingBl = true
+            const bl = !!(cs?.bl || bl0 || (first > 0 && !mc && spec[first - 1]?.br))
+            const attrs: Record<string, unknown> = { colspan, rowspan: 1, align: cs?.align && cs.align !== 'left' ? cs.align : null, bl, br: !!(lastCol && cs?.br) }
+            if (cs?.pw) attrs.pw = cs.pw
             return {
               type: allBold ? 'tableHeader' : 'tableCell',
-              attrs: { colspan, rowspan: 1 },
+              attrs,
               content: [{ type: 'paragraph', content: inl.filter((n) => n.type !== 'text' || n.text) }],
             }
-          }),
-        }))
-        this.pushBlock({ type: 'table', content })
+          })
+          // \cline{a-b}: the cells it covers get a rule over them
+          for (const cl of row.clines) {
+            const [a, bb] = cl.split('-').map((x) => parseInt(x))
+            let c0 = 1
+            for (const cell of cells) {
+              const span = (cell.attrs.colspan as number) ?? 1
+              if (c0 >= a && c0 + span - 1 <= (bb || a)) cell.attrs.ct = true
+              c0 += span
+            }
+          }
+          const rules = [...row.rules, ...(row.clines.length ? ['c'] : [])].join(' ')
+          return { type: 'tableRow', attrs: { rules }, content: cells }
+        })
+        const place = this.align === 'center' ? 'center' : this.align === 'left' || this.align === 'right' ? 'left' : 'inline'
+        this.pushBlock({ type: 'table', attrs: { place, end: end.join(' ') }, content })
         return
       }
       default: {
