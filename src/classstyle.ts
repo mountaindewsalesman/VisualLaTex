@@ -162,11 +162,21 @@ export function profileFromPreamble(preamble: string): Profile {
   return p
 }
 
+/**
+ * The Latin Modern design TeX uses for text at `pt` (OT1 cmr: cmr5-cmr10 at their sizes, cmr10 at
+ * 10.95pt, cmr12 at 12 and 14.4pt, cmr17 above). Bold and italic follow inside each family.
+ */
+export function lmDesign(pt: number): number {
+  return pt < 5.5 ? 5 : pt < 6.5 ? 6 : pt < 7.5 ? 7 : pt < 8.5 ? 8 : pt < 9.5 ? 9 : pt < 11.5 ? 10 : pt < 15.5 ? 12 : 17
+}
+export const lmFont = (pt: number) => `font-family: 'LM${lmDesign(pt)}', 'CMU', serif`
+
 function lookCss(l: Look | undefined): string {
   if (!l) return ''
   const r: string[] = []
   if (l.upper) r.push('text-transform: uppercase')
-  if (l.sc) r.push('font-variant: small-caps')
+  // TeX's small caps are their own design (cmcsc10), not shrunken capitals
+  if (l.sc) r.push(l.weight && Number(l.weight) >= 600 ? 'font-variant: small-caps' : "font-family: 'LM Caps', 'CMU', serif; font-variant: normal")
   if (l.weight) r.push(`font-weight: ${l.weight}`)
   if (l.italic !== undefined) r.push(`font-style: ${l.italic ? 'italic' : 'normal'}`)
   if (l.align) r.push(`text-align: ${l.align}`)
@@ -241,7 +251,9 @@ export function bodyCss(preamble: string): string {
   const S = '#pages .ProseMirror'
   const cls = /\\documentclass(?:\[([^\]]*)\])?\{([^}]*)\}/.exec(src)
   const size = Number(/(\d+)pt/.exec(cls?.[1] ?? '')?.[1] ?? 10)
-  const fontPx = (size * 96) / 72.27
+  // LaTeX's 11pt option is a 10.95pt \\normalsize
+  const bodyPt = size === 11 ? 10.95 : Math.min(size, 12)
+  const fontPx = (bodyPt * 96) / 72.27
   const toCss = (v: string) => `${Math.round(parseLength(v, fontPx).px * 100) / 100}px`
   const parskipPkg = /\\usepackage(\[[^\]]*\])?\{[^}]*\bparskip\b[^}]*\}/.test(src)
   const amsClass = /^ams(art|proc|book)$/.test(cls?.[2]?.trim() ?? '')
@@ -249,10 +261,16 @@ export function bodyCss(preamble: string): string {
   const skip = lengthSetting(src, 'parskip') ?? (parskipPkg ? '0.5\\baselineskip' : '0pt')
   const ams = /^ams(art|proc|book)$/.test(cls?.[2]?.trim() ?? '')
   // \\baselineskip: 12/13.6/14.5pt in the standard classes, 12/13/14pt in amsart
-  const lh = ams ? (size >= 12 ? 14 / 12 : size === 11 ? 13 / 11 : 1.2) : size >= 12 ? 1.208 : size === 11 ? 1.236 : 1.2
+  const lh = ams ? (size >= 12 ? 14 / 12 : size === 11 ? 13 / 10.95 : 1.2) : size >= 12 ? 14.5 / 12 : size === 11 ? 13.6 / 10.95 : 1.2
+  // amsthm unboxes a theorem head into the paragraph: its spaces and \\thm@headsep (5pt plus1pt minus1pt) stretch
+  const amsthm = amsClass || /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bamsthm\b/.test(src)
   const r = [
-    // TeX shrinks interword glue (up to 1/9 em) to fit a word on a line; a little negative spacing does the same before justification
-    `${S} { line-height: ${lh}; word-spacing: -0.07em; }`,
+    `#pages { --amsthm: ${amsthm ? 1 : 0}; }`,
+    // interword spacing is TeX's glue, set per space by texbreak.ts
+    `${S} { line-height: ${lh}; ${lmFont(size === 11 ? 10.95 : size)}; }`,
+    `#pages .page-number { ${lmFont(size === 11 ? 10.95 : size)}; }`,
+    // footnote marks are \\scriptsize superscripts: 7pt at 10pt, 8pt at 11 and 12pt
+    `${S} sup.fn-mark { ${lmFont(size >= 11 ? 8 : 7)}; }`,
     // spaces collapse and never start a line, as in TeX (pre-wrap can carry one onto the next line)
     `${S} :is(p, h1, h2, h3, li) { white-space: normal; }`,
     `${S} p { margin: 0 0 ${skip.includes('baselineskip') ? `${Math.round((parseLength(skip, 1).px / 1.2) * lh * 1000) / 1000}em` : toCss(skip)}; text-indent: ${toCss(indent)}; min-height: ${lh}em; }`,
@@ -268,26 +286,29 @@ export function bodyCss(preamble: string): string {
   const std = /^(article|report|book|extarticle|extreport)$/.test(cls?.[2]?.trim() ?? '')
   // \footnotesize and its baselineskip (8/9.5, 9/11, 10/12 pt)
   const fn = size >= 12 ? [10, 12] : size === 11 ? [9, 11] : [8, 9.5]
-  r.push(`#pages { --fn-size: ${Math.round((fn[0] / Math.min(size, 12)) * 1000) / 1000}em; --fn-lh: ${Math.round((fn[1] / fn[0]) * 1000) / 1000}; --fn-ls: ${opticalSpacing(fn[0])}em; --fn-skip: 0.7em; }`)
+  r.push(`#pages { --fn-size: ${Math.round((fn[0] / bodyPt) * 1000) / 1000}em; --fn-lh: ${Math.round((fn[1] / fn[0]) * 1000) / 1000}; --fn-skip: 0.7em; }`)
+  r.push(`#pages .footnotes { ${lmFont(fn[0])}; } #pages .footnotes .fn sup { ${lmFont(fn[0] * 0.7)}; }`)
   if (std) r.push(...standardClassCss(S, size, fontPx))
   if (ams) {
     // amsart's \\maketitle: title on a 42pt \\topskip, authors 30pt below in \\footnotesize, then the
     // \\Small abstract between 3pc margins (calibrated against pdflatex)
     // \\Small: 8/10pt, 9/11pt, 10/12pt at 10/11/12pt
     const small = size >= 12 ? [10, 12] : size === 11 ? [9, 11] : [8, 10]
-    r.push(`${S} .env-block[data-env="abstract"] { border: 0; padding: 0; margin: 0 3pc 35pt; font-size: ${small[0] / Math.min(size, 12)}em; line-height: ${small[1] / small[0]}; letter-spacing: ${opticalSpacing(small[0])}em; }`)
+    r.push(`${S} .env-block[data-env="abstract"] { border: 0; padding: 0; margin: 0 3pc 35pt; font-size: ${Math.round((small[0] / bodyPt) * 1000) / 1000}em; line-height: ${small[1] / small[0]}; ${lmFont(small[0])}; }`)
     r.push(`${S} h1:not([data-cmd="chapter"]) { margin-top: 0.84em; margin-bottom: 0.39em; }`)
     r.push(`${S} :is(p[data-role="author"], p[data-role="date"]) + .env-block[data-env="abstract"] { margin-top: 18pt; }`)
-    r.push(`${S} .env-block[data-env="abstract"] > .env-head { float: left; margin-right: 0.5em; }`)
-    r.push(`${S} .env-block[data-env="abstract"] > .env-head .env-name { font: inherit; color: inherit; letter-spacing: 0; font-variant: small-caps; }`)
+    r.push(`${S} .env-block[data-env="abstract"] > .env-head { float: left; margin-right: 6.642px; }`)
+    // the editor's environment tag stays out of the run-in head's width
+    r.push(`${S} .env-block[data-env="abstract"] > .env-head .env-tag { position: absolute; right: -2.5em; top: 0; }`)
+    r.push(`${S} .env-block[data-env="abstract"] > .env-head .env-name { font: inherit; font-family: 'LM Caps', 'CMU', serif; font-variant: normal; color: inherit; letter-spacing: 0; }`)
     r.push(`${S} .env-block[data-env="abstract"] > .env-head .env-name::after { content: '.'; }`)
     r.push(`${S} .env-block[data-env="abstract"] > .env-body > p { text-indent: 0; }`)
     r.push(`${S} .doc-title { margin: calc(42pt - 1em) 0 0; line-height: 1.2; }`)
-    r.push(`${S} p[data-role="author"] { margin-top: 20.5pt; margin-bottom: 0; font-size: ${size >= 12 ? '0.833em' : size === 11 ? '0.818em' : '0.8em'}; }`)
+    r.push(`${S} p[data-role="author"] { margin-top: 20.5pt; margin-bottom: 0; font-size: ${Math.round((fn[0] / bodyPt) * 1000) / 1000}em; ${lmFont(fn[0])}; }`)
     // the first baseline is a fixed ~36.5pt below the authors' whatever the size, so the gap shrinks as the font grows
     r.push(`${S} p[data-role="author"] + p, ${S} p[data-role="date"] + p { margin-top: calc(42pt - 1.6em) !important; }`)
     // page numbers in \\footnotesize, a 5pc footnote rule
-    r.push(`#pages .page-number { font-size: var(--fn-size); } #pages { --fn-rule: 5pc; } #pages .footnotes { margin-bottom: -2.5pt; }`)
+    r.push(`#pages .page-number { font-size: var(--fn-size); ${lmFont(fn[0])}; } #pages { --fn-rule: 5pc; } #pages .footnotes { margin-bottom: -2.5pt; }`)
     r.push(`${S} p[data-role="date"] { display: none; }`)
   }
   return r.join('\n')
@@ -309,23 +330,23 @@ const STD_SKIP: Record<number, number> = { 9: 11, 10: 12, 10.95: 13.6, 12: 14.5,
 export const STD_TUNE = { listTop: 0.96, listBottom: 0.65, item: 0.96, title: 3.39, author: 1.32, date: 0.9, afterTitle: 2.42, secBefore: 1.57, secAfter: 0.92, subBefore: 1.27, subAfter: 0.71 }
 function standardClassCss(S: string, size: number, fontPx: number): string[] {
   const z = STD_SIZES[size >= 12 ? 12 : size === 11 ? 11 : 10]
-  const body = size >= 12 ? 12 : size === 11 ? 11 : 10
+  const body = size >= 12 ? 12 : size === 11 ? 10.95 : 10
   const em = (pt: number) => `${Math.round((pt / body) * 1000) / 1000}em`
   const lh = (pt: number) => Math.round(((STD_SKIP[pt] ?? pt * 1.2) / pt) * 1000) / 1000
   const px = (e: number) => `${Math.round(e * fontPx * 100) / 100}px`
   const T = STD_TUNE
   // how much lower a heading's baseline sits in its line box than a body line's (calibrated)
-  const bodyLh = { 10: 12, 11: 13.6, 12: 14.5 }[body]!
+  const bodyLh = ({ 10: 12, 10.95: 13.6, 12: 14.5 } as Record<number, number>)[body]
   const topAdj = (pt: number, lineH: number) => `${Math.round(((lineH * pt - bodyLh) / 2 + 0.388 * (pt - body)) * (96 / 72.27) * 100) / 100}px`
   return [
     // \maketitle: \vskip 2em, {\LARGE title}, \vskip 1.5em, {\large authors}, \vskip 1em, {\large date}, \vskip 1.5em
-    `${S} .doc-title { font-size: ${em(z.LARGE)}; font-weight: 400; line-height: ${lh(z.LARGE)}; margin: ${px(T.title)} 0 0; }`,
-    `${S} p[data-role="author"] { font-size: ${em(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.author)} 0 0; text-indent: 0; white-space: pre-wrap; }`,
-    `${S} p[data-role="date"] { font-size: ${em(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.date + 0.55)} 0 0; text-indent: 0; text-align: center; }`,
+    `${S} .doc-title { font-size: ${em(z.LARGE)}; ${lmFont(z.LARGE)}; font-weight: 400; line-height: ${lh(z.LARGE)}; margin: ${px(T.title)} 0 0; }`,
+    `${S} p[data-role="author"] { font-size: ${em(z.large)}; ${lmFont(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.author)} 0 0; text-indent: 0; white-space: pre-wrap; }`,
+    `${S} p[data-role="date"] { font-size: ${em(z.large)}; ${lmFont(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.date + 0.55)} 0 0; text-indent: 0; text-align: center; }`,
     `${S} :is(.doc-title, p[data-role="author"], p[data-role="date"]):not(:has(+ p[data-role])) { margin-bottom: ${px(T.afterTitle)}; }`,
     `${S} :is(p[data-role="author"], p[data-role="date"]) + p[data-role="date"] { margin-top: ${px(T.date)}; }`,
     // abstract: centred bold heading, then a \small quotation
-    `${S} .env-block[data-env="abstract"] { border: 0; padding: 0; margin: 0 ${px(2.5)} 0; font-size: ${em(z.small)}; line-height: ${lh(z.small)}; }`,
+    `${S} .env-block[data-env="abstract"] { border: 0; padding: 0; margin: 0 ${px(2.5)} 0; font-size: ${em(z.small)}; ${lmFont(z.small)}; line-height: ${lh(z.small)}; }`,
     `${S} .env-block[data-env="abstract"] > .env-head { display: block; text-align: center; margin-bottom: 0.67em; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-name { font: inherit; font-weight: 700; color: inherit; letter-spacing: 0; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-tag { position: absolute; right: -2.5em; top: 0; }`,
@@ -342,8 +363,8 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
     `${S} .env-block[data-env="abstract"] > .env-head .env-name { display: inline; }`,
     `${S} .env-block[data-env="quote"] > .env-body > p { text-indent: 0; }`,
     // \section \Large, \subsection \large, \subsubsection \normalsize, all bold
-    `${S} h1:not([data-cmd="chapter"]):not([data-cmd="part"]) { font-size: ${em(z.Large)}; line-height: ${lh(z.Large)}; margin: ${px(T.secBefore)} 0 ${px(T.secAfter)}; }`,
-    `${S} h2 { font-size: ${em(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.subBefore)} 0 ${px(T.subAfter)}; }`,
+    `${S} h1:not([data-cmd="chapter"]):not([data-cmd="part"]) { font-size: ${em(z.Large)}; ${lmFont(z.Large)}; line-height: ${lh(z.Large)}; margin: ${px(T.secBefore)} 0 ${px(T.secAfter)}; }`,
+    `${S} h2 { font-size: ${em(z.large)}; ${lmFont(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.subBefore)} 0 ${px(T.subAfter)}; }`,
     `${S} h3 { font-size: 1em; margin: ${px(T.subBefore)} 0 ${px(T.subAfter)}; }`,
     `#pages.numbered-sections .ProseMirror :is(h1, h2, h3)::before { margin-right: 1em; }`,
     // space above a heading is dropped at the top of a page, and its baseline goes where a first
@@ -357,18 +378,3 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
   ]
 }
 
-/**
- * Computer Modern is drawn differently at each size: cmr8 and cmr9 are wider per em than
- * cmr10, cmr12 narrower. The web font has the 10pt design only, so letter-spacing makes up
- * the difference in line length (calibrated against pdflatex).
- */
-export function opticalSpacing(pt: number): number {
-  const table: [number, number][] = [[7, 0.06], [8, 0.04], [9, 0.025], [10, 0], [10.95, -0.004], [12, -0.008]]
-  if (pt <= table[0][0]) return table[0][1]
-  for (let i = 1; i < table.length; i++) {
-    const [a, x] = table[i - 1]
-    const [b, y] = table[i]
-    if (pt <= b) return Math.round((x + ((pt - a) / (b - a)) * (y - x)) * 1000) / 1000
-  }
-  return table[table.length - 1][1]
-}

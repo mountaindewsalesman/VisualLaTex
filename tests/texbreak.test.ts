@@ -1,0 +1,40 @@
+import { describe, it, expect } from 'vitest'
+import { hyphenPoints, badness, breakParagraph, type Item } from '../src/texbreak'
+
+const hy = (w: string) => {
+  const pts = hyphenPoints(w)
+  let out = ''
+  for (let i = 0; i < w.length; i++) out += (pts.includes(i) ? '-' : '') + w[i]
+  return out
+}
+
+describe('TeX hyphenation (hyphen.tex, \\lefthyphenmin 2, \\righthyphenmin 3)', () => {
+  it('matches pdflatex \\showhyphens', () => {
+    // from pdflatex's log for the same words
+    const tex = 'as-so-ciate hy-phen-ation dis-crim-i-nant in-creas-ing be-hav-ior en-tirety ta-ble project so-lu-tions presents reci-procity ev-ery-thing nev-er-the-less math-e-mat-i-cal equa-tion pos-i-tive func-tion sig-nif-i-cantly poly-no-mial deriva-tive'
+    for (const w of tex.split(' ')) expect(hy(w.replace(/-/g, ''))).toBe(w)
+  })
+})
+
+describe('TeX badness and breaking', () => {
+  it('computes badness as TeX does', () => {
+    expect(badness(0, 10)).toBe(0)
+    expect(badness(10, 10)).toBe(100)
+    expect(badness(5, 10)).toBe(12)
+    expect(badness(30, 10)).toBe(2698)
+    expect(badness(50, 10)).toBe(10000)
+  })
+  it('prefers even spacing over a greedy fill', () => {
+    // words of width 10 with spaces 3 (+1.5 -1): 7 words, line width 40
+    const items: Item[] = []
+    for (let i = 0; i < 7; i++) {
+      if (i) items.push({ k: 'glue', w: 3, y: 3, z: 1 })
+      items.push({ k: 'box', w: 10 })
+    }
+    items.push({ k: 'pen', w: 0, p: 10000 }, { k: 'glue', w: 0, y: 0, z: 0, fil: true }, { k: 'pen', w: 0, p: -10000, f: true, final: true })
+    const r = breakParagraph(items, 40)!
+    // three words (36 natural, stretch 6) set to 40 with badness 29; four (49) cannot shrink to 40
+    expect(r.lines.length).toBe(3)
+    expect(r.lines.every((l) => l.badness <= 200)).toBe(true)
+  })
+})

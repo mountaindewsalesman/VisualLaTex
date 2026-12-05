@@ -54,7 +54,7 @@ describe('document class styles', () => {
   it('styles amsart titles in capitals and sections in small caps', () => {
     const css = classStyleCss('\\documentclass[11pt]{amsart}\n')
     expect(css).toMatch(/\.doc-title \{[^}]*text-transform: uppercase/)
-    expect(css).toMatch(/h1:not[^{]*\{[^}]*small-caps/)
+    expect(css).toMatch(/h1:not[^{]*\{[^}]*'LM Caps'/)
   })
   it('uses Roman numerals and capitals for revtex sections', () => {
     const css = classStyleCss('\\documentclass[aps,prl]{revtex4-2}')
@@ -74,7 +74,7 @@ describe('document class styles', () => {
     expect(p.numbers?.section).toBe('Roman')
   })
   it('leaves plain article alone', () => {
-    expect(classStyleCss('\\documentclass{article}')).not.toMatch(/text-transform|small-caps/)
+    expect(classStyleCss('\\documentclass{article}')).not.toMatch(/text-transform|small-caps|LM Caps/)
   })
 })
 

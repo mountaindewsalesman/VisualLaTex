@@ -1,3 +1,4 @@
+import { zipSync, strFromU8 } from 'fflate'
 import './style.css'
 import { Editor, Node, Extension, type JSONContent } from '@tiptap/core'
 import { EditorState, Selection } from '@tiptap/pm/state'
@@ -19,6 +20,7 @@ import { SpellCheck, spellEnabled, setSpellEnabled, setDocumentDictionary } from
 import { codeEditor, languageFor, lowlight } from './highlight'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks } from './math'
+import { TexBreak } from './texbreak'
 import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeometry, type Note } from './pages'
 import { Figure, insertImageFiles, insertFigureFiles, assetHooks, assetEvents } from './figure'
 import { Include, includeHooks } from './include'
@@ -95,7 +97,8 @@ function applySettings() {
   pagesEl.style.setProperty('--margin', `${g.margin}px`)
   pagesEl.style.setProperty('--margin-l', `${g.left ?? g.margin}px`)
   pagesEl.style.setProperty('--margin-r', `${g.right ?? g.margin}px`)
-  pagesEl.style.fontSize = `${settings.fontSize}pt`
+  // TeX points (1/72.27in, not CSS's 1/72in); LaTeX's 11pt option sets \\normalsize at 10.95pt
+  pagesEl.style.fontSize = `${((settings.fontSize === 11 ? 10.95 : settings.fontSize) * 96) / 72.27}px`
   pagesEl.classList.toggle('numbered-sections', settings.numberSections)
   let style = document.getElementById('page-size-style')
   if (!style) {
@@ -228,6 +231,7 @@ const editor = new Editor({
     Include,
     SlashCommands(pickImage, includeSubfile),
     AppKeys,
+    TexBreak,
     paginationExtension(pagination),
     SpellCheck,
     LatexAttrs,
@@ -810,6 +814,7 @@ function openInOverleaf() {
   form.method = 'POST'
   form.action = 'https://www.overleaf.com/docs'
   form.target = '_blank'
+  form.acceptCharset = 'UTF-8'
   const add = (name: string, value: string) => {
     const i = document.createElement('input')
     i.type = 'hidden'
@@ -817,14 +822,18 @@ function openInOverleaf() {
     i.value = value
     form.append(i)
   }
-  for (const [path, bytes] of Object.entries(files)) {
-    if (path.endsWith('/')) continue
+  const paths = Object.keys(files).filter((p) => !p.endsWith('/'))
+  if (paths.length === 1) {
+    // one .tex file: Overleaf takes its text as the snippet
+    add('snip', strFromU8(files[paths[0]]))
+  } else {
+    // a project of several files goes as one zip, which Overleaf unpacks (it finds the main file itself)
+    const zip = zipSync(Object.fromEntries(paths.map((p) => [p, files[p]])))
     let bin = ''
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-    add('snip_uri[]', `data:${MIME[extname(path)] ?? 'text/plain'};base64,${btoa(bin)}`)
-    add('snip_name[]', path)
+    for (let i = 0; i < zip.length; i += 0x8000) bin += String.fromCharCode(...zip.subarray(i, i + 0x8000))
+    add('snip_uri', `data:application/zip;base64,${btoa(bin)}`)
+    add('snip_name', `${safeName(project.name) || 'project'}.zip`)
   }
-  add('main_document', project.main)
   add('engine', 'pdflatex')
   document.body.append(form)
   form.submit()

@@ -88,7 +88,29 @@ export function setMathMacros(m: Record<string, any>) {
   projectMacros = m
 }
 
+/*
+ * TeX's rules are 0.04em (the math font's rule thickness), but MathLive draws them at least 1px and
+ * Chrome rounds borders and backgrounds to whole pixels (0.75pt in a PDF). Inset box-shadows keep
+ * their exact width, so fraction, root and over/underline bars are drawn with them.
+ */
+let thinRules: CSSStyleSheet | null = null
+function useThinRules(mf: MathfieldElement) {
+  const root = mf.shadowRoot
+  if (!root) return
+  if (!thinRules) {
+    thinRules = new CSSStyleSheet()
+    thinRules.replaceSync(`
+      .ML__frac-line:after { background: none !important; min-height: 1px !important; box-shadow: inset 0 0.04em 0 currentColor; }
+      .ML__sqrt-line:before { background: none !important; min-height: 1px !important; box-shadow: inset 0 0.04em 0 currentColor; }
+      .ML__latex .overline .overline-line:before, .ML__latex .underline .underline-line:before { border-bottom-width: 0 !important; height: 1px; box-shadow: inset 0 -0.04em 0 currentColor; }
+      .ML__latex .overline .overline-line:after, .ML__latex .underline .underline-line:after { border-bottom-width: 0 !important; }
+    `)
+  }
+  if (!root.adoptedStyleSheets.includes(thinRules)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, thinRules]
+}
+
 function configureMathfield(mf: MathfieldElement) {
+  useThinRules(mf)
   mf.mathVirtualKeyboardPolicy = 'manual'
   mf.smartFence = true
   mf.smartSuperscript = true
@@ -273,6 +295,7 @@ function makeMathView(display: boolean) {
     dom.contentEditable = 'false'
 
     const mf = new MathfieldElement()
+    useThinRules(mf)
     if (!display) mf.setAttribute('default-mode', 'inline-math')
     mf.addEventListener('mount', () => configureMathfield(mf), { once: true })
     mf.value = node.attrs.latex

@@ -1,0 +1,849 @@
+/*
+ * Line breaking as TeX does it (The TeXbook ch. 14, TeX: The Program §813-890).
+ *
+ * A justified paragraph is turned into TeX's list of boxes (words, inline math), glue (interword
+ * spaces with the stretch and shrink of the font, scaled by the space factor) and penalties
+ * (hyphenation points from Knuth's patterns, explicit hyphens, forced breaks). Breaks are chosen
+ * for the whole paragraph at once by minimising demerits: a first pass without hyphenation at
+ * \pretolerance, a second with it at \tolerance. Each line's glue is then set to fill \hsize
+ * exactly, stretching or shrinking every space by its share, as TeX's \hbox to\hsize does.
+ *
+ * In the page the result is drawn with decorations: a <br> at each break (a "-" before it at a
+ * hyphenation point) and each space's width as word-spacing. The document itself is not changed.
+ */
+import { Extension } from '@tiptap/core'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
+import type { Node as PMNode } from '@tiptap/pm/model'
+import { PATTERNS, EXCEPTIONS } from './hyphen-patterns'
+import { TFM_CHARS } from './tfm-metrics'
+
+/* ------------------------------------------------------------ hyphenation */
+
+let patternTable: Map<string, number[]> | null = null
+let exceptionTable: Map<string, number[]> | null = null
+
+function loadPatterns() {
+  patternTable = new Map()
+  for (const p of PATTERNS.split(' ')) {
+    const letters = p.replace(/\d/g, '')
+    const digits: number[] = new Array(letters.length + 1).fill(0)
+    let i = 0
+    for (const ch of p) {
+      if (/\d/.test(ch)) digits[i] = Number(ch)
+      else i++
+    }
+    patternTable.set(letters, digits)
+  }
+  exceptionTable = new Map()
+  for (const e of EXCEPTIONS.split(' ')) {
+    const pts: number[] = []
+    let n = 0
+    for (const ch of e) {
+      if (ch === '-') pts.push(n)
+      else n++
+    }
+    exceptionTable.set(e.replace(/-/g, ''), pts)
+  }
+}
+
+/** TeX's \lefthyphenmin and \righthyphenmin for English */
+export const LEFT_HYPHEN_MIN = 2
+export const RIGHT_HYPHEN_MIN = 3
+
+/**
+ * Where TeX may hyphenate a word of letters (Liang's algorithm with Knuth's hyphen.tex):
+ * the number of letters before each permitted hyphen.
+ */
+export function hyphenPoints(word: string): number[] {
+  if (!patternTable) loadPatterns()
+  const w = word.toLowerCase()
+  const n = w.length
+  if (n < LEFT_HYPHEN_MIN + RIGHT_HYPHEN_MIN || !/^[a-z]+$/.test(w)) return []
+  const exc = exceptionTable!.get(w)
+  if (exc) return exc.filter((k) => k >= LEFT_HYPHEN_MIN && n - k >= RIGHT_HYPHEN_MIN)
+  const s = `.${w}.`
+  const pts = new Array(s.length + 1).fill(0)
+  for (let i = 0; i < s.length; i++) {
+    for (let j = i + 1; j <= s.length; j++) {
+      const d = patternTable!.get(s.slice(i, j))
+      if (d) for (let k = 0; k < d.length; k++) if (d[k] > pts[i + k]) pts[i + k] = d[k]
+    }
+  }
+  // pts[k + 1] is the value between letters k-1 and k of the word (the leading '.' shifts by one)
+  const out: number[] = []
+  for (let k = LEFT_HYPHEN_MIN; k <= n - RIGHT_HYPHEN_MIN; k++) if (pts[k + 1] % 2 === 1) out.push(k)
+  return out
+}
+
+/* -------------------------------------------------------------- the lists */
+
+export type Item =
+  /** cw: the width the browser draws the box at, when it is not TeX's */
+  | { k: 'box'; w: number; cw?: number }
+  /** glue: natural width, stretch, shrink; fil = infinite stretch; pos = the space character in the document */
+  | { k: 'glue'; w: number; y: number; z: number; fil?: boolean; pos?: number; adv?: number; nobreak?: boolean; carry?: boolean }
+  /** penalty: w = width added at a break (the hyphen); f = flagged (a discretionary); hy = only in the second pass */
+  | { k: 'pen'; w: number; p: number; f?: boolean; hy?: boolean; pos?: number; final?: boolean }
+
+export interface Params {
+  pretolerance: number
+  tolerance: number
+  linepenalty: number
+  hyphenpenalty: number
+  exhyphenpenalty: number
+  adjdemerits: number
+  doublehyphendemerits: number
+  finalhyphendemerits: number
+}
+
+/** LaTeX's defaults (latex.ltx, plain.tex) */
+export const LATEX_PARAMS: Params = {
+  pretolerance: 100,
+  tolerance: 200,
+  linepenalty: 10,
+  hyphenpenalty: 50,
+  exhyphenpenalty: 50,
+  adjdemerits: 10000,
+  doublehyphendemerits: 10000,
+  finalhyphendemerits: 5000,
+}
+
+const INF_BAD = 10000
+const AWFUL = 0x3fffffff
+
+/** TeX's badness (§108): about 100 (t/s)^3, computed as TeX does */
+export function badness(t: number, s: number): number {
+  if (t <= 0) return 0
+  if (s <= 0) return INF_BAD
+  const r = Math.floor((t * 297) / s)
+  if (r > 1290) return INF_BAD
+  return Math.floor((r * r * r + 0x20000) / 0x40000)
+}
+
+interface Active {
+  idx: number
+  fit: number
+  total: number
+  hyph: boolean
+  prev: Active | null
+  line: number
+}
+
+export interface Line {
+  /** item index the line starts at (after discarding) and the break item that ends it */
+  start: number
+  end: number
+  /** glue set: ratio and whether it stretches (>0) or shrinks (<0); fil when infinite glue takes the stretch */
+  ratio: number
+  sign: 1 | -1 | 0
+  fil: boolean
+  badness: number
+}
+
+/**
+ * Chooses the breaks of a paragraph (§813ff). Returns the lines, or null if there are no items.
+ * width: \hsize; the first line's indent is a box in the list.
+ */
+export function breakParagraph(items: Item[], width: number, P: Params = LATEX_PARAMS): { lines: Line[]; pass: number } | null {
+  if (!items.length) return null
+  const n = items.length
+  // running totals before item i
+  const W = new Float64Array(n + 1)
+  const Y = new Float64Array(n + 1)
+  const Z = new Float64Array(n + 1)
+  const F = new Float64Array(n + 1)
+  for (let i = 0; i < n; i++) {
+    const it = items[i]
+    W[i + 1] = W[i] + (it.k === 'pen' ? 0 : it.w)
+    Y[i + 1] = Y[i] + (it.k === 'glue' && !it.fil ? it.y : 0)
+    Z[i + 1] = Z[i] + (it.k === 'glue' ? it.z : 0)
+    F[i + 1] = F[i] + (it.k === 'glue' && it.fil ? 1 : 0)
+  }
+  /** first item of a line that follows a break at b: glue and penalties after a break are discarded */
+  const startAfter = (b: number) => {
+    if (b < 0) return 0
+    let s = b + 1
+    while (s < n && items[s].k !== 'box' && !(items[s].k === 'pen' && (items[s] as { p: number }).p <= -10000)) s++
+    return s
+  }
+  const measure = (a: number, b: number) => {
+    const s = startAfter(a)
+    const it = items[b]
+    const L = W[b] - W[s] + (it.k === 'pen' ? it.w : 0)
+    return { s, L, Y: Y[b] - Y[s], Z: Z[b] - Z[s], F: F[b] - F[s] }
+  }
+
+  const tryPass = (threshold: number, second: boolean, finalPass: boolean): Active | null => {
+    let actives: Active[] = [{ idx: -1, fit: 2, total: 0, hyph: false, prev: null, line: 0 }]
+    for (let b = 0; b < n; b++) {
+      const it = items[b]
+      let pi = 0
+      let flagged = false
+      if (it.k === 'glue') {
+        if (b === 0 || items[b - 1].k !== 'box' || it.nobreak) continue
+      } else if (it.k === 'pen') {
+        if (it.p >= 10000 || (it.hy && !second)) continue
+        pi = it.p
+        flagged = !!it.f
+      } else continue
+      const best = [AWFUL, AWFUL, AWFUL, AWFUL]
+      const from: (Active | null)[] = [null, null, null, null]
+      let minD = AWFUL
+      const keep: Active[] = []
+      for (let ai = 0; ai < actives.length; ai++) {
+        const a = actives[ai]
+        const m = measure(a.idx, b)
+        const short = width - m.L
+        let bad: number
+        let fit: number
+        if (short > 0) {
+          if (m.F > 0) {
+            bad = 0
+            fit = 2
+          } else {
+            bad = badness(short, m.Y)
+            fit = bad > 99 ? 0 : bad > 12 ? 1 : 2
+          }
+        } else if (short < 0) {
+          bad = -short > m.Z + 1e-9 ? INF_BAD + 1 : badness(-short, m.Z)
+          fit = bad > 12 ? 3 : 2
+        } else {
+          bad = 0
+          fit = 2
+        }
+        let artificial = false
+        let deactivate = false
+        if (bad > INF_BAD || pi <= -10000) {
+          // §854: in the final pass, an overfull line is accepted when nothing else is left
+          if (finalPass && minD === AWFUL && actives.length === 1 && keep.length === 0 && bad > INF_BAD) artificial = true
+          else if (bad > threshold) continue // deactivated
+          deactivate = true
+        } else if (bad > threshold) {
+          keep.push(a)
+          continue
+        }
+        let d: number
+        if (artificial) d = 0
+        else {
+          d = P.linepenalty + bad
+          d = Math.abs(d) >= 10000 ? 100000000 : d * d
+          if (pi !== 0) {
+            if (pi > 0) d += pi * pi
+            else if (pi > -10000) d -= pi * pi
+          }
+          if (flagged && a.hyph) d += it.k === 'pen' && it.final ? P.finalhyphendemerits : P.doublehyphendemerits
+          if (Math.abs(fit - a.fit) > 1) d += P.adjdemerits
+        }
+        d += a.total
+        if (d <= best[fit]) {
+          best[fit] = d
+          from[fit] = a
+          if (d < minD) minD = d
+        }
+        if (!deactivate) keep.push(a)
+      }
+      actives = keep
+      if (minD < AWFUL) {
+        const lim = minD + P.adjdemerits
+        for (let f = 0; f < 4; f++) {
+          if (best[f] <= lim && from[f]) actives.push({ idx: b, fit: f, total: best[f], hyph: flagged, prev: from[f], line: from[f]!.line + 1 })
+        }
+      }
+      if (!actives.length) return null
+    }
+    // the last item is the forced break ending the paragraph: the active nodes there are the candidates
+    let bestA: Active | null = null
+    for (const a of actives) if (a.idx === n - 1 && (!bestA || a.total < bestA.total)) bestA = a
+    return bestA
+  }
+
+  let end: Active | null = null
+  let pass = 1
+  if (P.pretolerance >= 0) end = tryPass(P.pretolerance, false, false)
+  if (!end) {
+    pass = 2
+    end = tryPass(P.tolerance, true, true)
+  }
+  if (!end) return null
+  const breaks: number[] = []
+  for (let a: Active | null = end; a && a.idx >= 0; a = a.prev) breaks.unshift(a.idx)
+  const lines: Line[] = []
+  let prev = -1
+  for (const b of breaks) {
+    const m = measure(prev, b)
+    const short = width - m.L
+    let ratio = 0
+    let sign: 1 | -1 | 0 = 0
+    let fil = false
+    let bad = 0
+    if (short > 0) {
+      if (m.F > 0) {
+        fil = true
+        sign = 1
+        ratio = short / m.F
+      } else if (m.Y > 0) {
+        sign = 1
+        ratio = short / m.Y
+        bad = badness(short, m.Y)
+      } else bad = INF_BAD
+    } else if (short < 0 && m.Z > 0) {
+      sign = -1
+      ratio = Math.min(1, -short / m.Z)
+      bad = -short > m.Z ? INF_BAD + 1 : badness(-short, m.Z)
+    }
+    lines.push({ start: m.s, end: b, ratio, sign, fil, badness: bad })
+    prev = b
+  }
+  return { lines, pass }
+}
+
+/** the width each glue item of a line is set to (by item index) */
+export function glueWidths(items: Item[], line: Line): Map<number, number> {
+  const out = new Map<number, number>()
+  for (let i = line.start; i < line.end; i++) {
+    const g = items[i]
+    if (g.k !== 'glue') continue
+    let w = g.w
+    if (line.sign > 0) {
+      if (line.fil) w += g.fil ? line.ratio : 0
+      else w += g.fil ? 0 : line.ratio * g.y
+    } else if (line.sign < 0) w -= line.ratio * g.z
+    out.set(i, w)
+  }
+  return out
+}
+
+/* ---------------------------------------------------------- font metrics */
+
+/** \fontdimen 2-4 and 7 (space, stretch, shrink, extra space) of the cm fonts, in em of their size */
+const TFM: Record<string, [number, number, number, number]> = {
+  cmr5: [0.472229, 0.208338, 0.138891, 0.138891],
+  cmr6: [0.416661, 0.194443, 0.129628, 0.129628],
+  cmr7: [0.384923, 0.184525, 0.123016, 0.123016],
+  cmr8: [0.354172, 0.177086, 0.118057, 0.118057],
+  cmr9: [0.34259, 0.171295, 0.114197, 0.114197],
+  cmr10: [0.333334, 0.166667, 0.111112, 0.111112],
+  cmr12: [0.3263855, 0.163193, 0.108795, 0.108795],
+  cmr17: [0.3018875, 0.156731, 0.104487, 0.104487],
+  cmbx5: [0.516657, 0.241663, 0.161108, 0.161108],
+  cmbx6: [0.468516, 0.224998, 0.149999, 0.149999],
+  cmbx7: [0.434126, 0.213096, 0.142064, 0.142064],
+  cmbx8: [0.408337, 0.204168, 0.136112, 0.136112],
+  cmbx9: [0.39444, 0.19722, 0.13148, 0.13148],
+  cmbx10: [0.383331, 0.191666, 0.127777, 0.127777],
+  cmbx12: [0.375, 0.1875, 0.125, 0.125],
+  cmti7: [0.426989, 0.176193, 0.117462, 0.117462],
+  cmti8: [0.384029, 0.164583, 0.109722, 0.109722],
+  cmti9: [0.36729, 0.15741, 0.104939, 0.104939],
+  cmti10: [0.357776, 0.153333, 0.1022215, 0.1022215],
+  cmti12: [0.350003, 0.150002, 0.100001, 0.100001],
+  cmbxti10: [0.414441, 0.176664, 0.117777, 0.117777],
+  cmsl10: [0.333334, 0.166667, 0.111112, 0.111112],
+  cmsl12: [0.3263855, 0.163193, 0.108795, 0.108795],
+  cmcsc10: [0.377774, 0.174998, 0.116666, 0.116666],
+  cmtt8: [0.531258, 0, 0, 0.531258],
+  cmtt9: [0.524994, 0, 0, 0.524994],
+  cmtt10: [0.524996, 0, 0, 0.524996],
+  cmtt12: [0.514584, 0, 0, 0.514584],
+}
+
+interface Font {
+  /** canvas font string */
+  css: string
+  upper: boolean
+  px: number
+  space: number
+  stretch: number
+  shrink: number
+  extra: number
+  /** the width the browser gives a space character in this font */
+  adv: number
+  hyphen: number
+  /** false if the face is not loaded yet (measuring would use a fallback) */
+  ready: boolean
+  /** the cm font whose TFM widths, kerns and ligatures TeX would set this text with */
+  tfm: string | null
+}
+
+/** the cm font TeX uses for a Latin Modern family at a weight and style */
+function tfmName(family: string, bold: boolean, italic: boolean, pt: number): string | null {
+  const fam = family.split(',')[0].trim().replace(/^["']|["']$/g, '')
+  if (fam === 'CMU Typewriter') return pt < 8.5 ? 'cmtt8' : pt < 9.5 ? 'cmtt9' : pt < 11 ? 'cmtt10' : 'cmtt12'
+  if (fam === 'LM Caps') return 'cmcsc10'
+  if (fam === 'LM Slanted') return 'cmsl10'
+  const m = /^LM(\d+)$/.exec(fam)
+  const d = m ? Number(m[1]) : fam === 'CMU' ? 10 : null
+  if (d === null) return null
+  if (bold && italic) return 'cmbxti10'
+  if (bold) return `cmbx${d >= 12 ? 12 : d}`
+  if (italic) return `cmti${d >= 12 ? 12 : Math.max(7, d)}`
+  return `cmr${d}`
+}
+
+let ctx: CanvasRenderingContext2D | null = null
+const fontCache = new Map<string, Font>()
+
+function fontOf(el: Element): Font {
+  const cs = getComputedStyle(el)
+  const caps = cs.fontVariantCaps === 'small-caps' ? 'small-caps ' : ''
+  const css = `${cs.fontStyle} ${caps}${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+  const key = `${css}|${cs.textTransform}|${cs.letterSpacing}`
+  const hit = fontCache.get(key)
+  if (hit && hit.ready) return hit
+  ctx ??= document.createElement('canvas').getContext('2d')!
+  ctx.font = css
+  ctx.letterSpacing = cs.letterSpacing === 'normal' ? '0px' : cs.letterSpacing
+  const px = parseFloat(cs.fontSize)
+  const bold = parseInt(cs.fontWeight) >= 600
+  const italic = cs.fontStyle !== 'normal'
+  const name = tfmName(cs.fontFamily, bold, italic, (px * 72.27) / 96)
+  const adv = ctx.measureText(' ').width
+  // fonts we have no TeX metrics for: glue from the space of the face itself, in cmr10's proportions
+  const [sp, st, sh, ex] = name && TFM[name] ? TFM[name].map((v) => v * px) : [adv, adv / 2, adv / 3, adv / 3]
+  const f: Font = {
+    css,
+    upper: cs.textTransform === 'uppercase',
+    px,
+    space: sp,
+    stretch: st,
+    shrink: sh,
+    extra: ex,
+    adv,
+    hyphen: name && TFM_CHARS[name] ? TFM_CHARS[name].w[45] * px : ctx.measureText('-').width,
+    tfm: name && TFM_CHARS[name] ? name : null,
+    ready: document.fonts ? document.fonts.check(css) : true,
+  }
+  if (!f.ready) document.fonts.load(css).catch(() => {})
+  fontCache.set(key, f)
+  return f
+}
+
+/** what the browser draws a piece of text as */
+function drawnWidth(f: Font, s: string) {
+  ctx!.font = f.css
+  return ctx!.measureText(f.upper ? s.toUpperCase() : s).width
+}
+
+/** OT1 positions of the characters that are not at their ASCII code in cm's text fonts */
+const OT1: Record<string, number> = {
+  '\u2019': 0o47, "'": 0o47, '\u2018': 0o140, '`': 0o140, '\u201c': 0o134, '\u201d': 0o42, '\u2013': 0o173, '\u2014': 0o174,
+  'ß': 0o31, 'æ': 0o32, 'œ': 0o33, 'ø': 0o34, 'Æ': 0o35, 'Œ': 0o36, 'Ø': 0o37, 'ı': 0o20, 'ȷ': 0o21,
+  '¡': 0o74, '¿': 0o76, '\ufb00': 0o13, '\ufb01': 0o14, '\ufb02': 0o15, '\ufb03': 0o16, '\ufb04': 0o17,
+}
+
+function ot1(ch: string, tt: boolean): number | null {
+  if (!tt && ch in OT1) return OT1[ch]
+  let c = ch.charCodeAt(0)
+  // an accented letter is the letter with an accent over it (\accent): the letter's width
+  if (c > 127) c = ch.normalize('NFD').charCodeAt(0)
+  if (c < 33 || c > 126) return null
+  // cm's roman fonts have other characters at these ASCII positions
+  if (!tt && '"<>\\_^{|}~'.includes(String.fromCharCode(c))) return null
+  return c
+}
+
+/**
+ * The width TeX gives a piece of text in a cm font: the TFM widths of its characters with the font's
+ * ligatures and kerns, as TeX's main loop forms them. Null if a character is not in the font.
+ */
+function tfmWidth(name: string, px: number, s: string): number | null {
+  const font = TFM_CHARS[name]
+  const tt = name.startsWith('cmtt') || name.startsWith('cmitt')
+  const codes: number[] = []
+  for (const ch of s) {
+    const c = ot1(ch, tt)
+    if (c === null || font.w[c] < 0) return null
+    codes.push(c)
+  }
+  let w = 0
+  let cur = codes[0]
+  for (let i = 1; i <= codes.length; i++) {
+    const next = codes[i]
+    const op = next === undefined ? undefined : font.lk[cur]?.find((o) => o[0] === next)
+    if (op && op[1] === 1) {
+      cur = op[2] // a ligature: it is the left character for what follows
+      continue
+    }
+    w += font.w[cur] + (op ? op[2] : 0)
+    cur = next
+  }
+  return w * px
+}
+
+/** the width TeX gives a piece of text, and what the browser draws it as */
+function textWidth(f: Font, s: string): { w: number; cw: number } {
+  const t = f.upper ? s.toUpperCase() : s
+  const cw = drawnWidth(f, s)
+  const w = f.tfm && t ? tfmWidth(f.tfm, f.px, t) : null
+  return { w: w ?? cw, cw }
+}
+
+/* ------------------------------------------------------ building the list */
+
+/** \sfcode: 999 for capitals, 3000 after sentence-ending punctuation, 0 (no change) for closing marks */
+function sfCode(ch: string): number {
+  if (/[A-Z]/.test(ch)) return 999
+  if (ch === '.' || ch === '?' || ch === '!') return 3000
+  if (ch === ':') return 2000
+  if (ch === ';') return 1500
+  if (ch === ',') return 1250
+  if (/[)\]'"’”]/.test(ch)) return 0
+  return 1000
+}
+
+const isLetter = (c: string) => /[A-Za-z]/.test(c)
+
+interface Piece {
+  text: string
+  font: Font
+  /** document position of text[0] */
+  pos: number
+}
+
+/**
+ * The item list of a paragraph node at `pos` (the position before it), measured with the fonts
+ * the page uses. Returns null when something cannot be measured yet (fonts loading).
+ */
+export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: HTMLElement): Item[] | null {
+  const items: Item[] = []
+  const pcs = getComputedStyle(el)
+  const indent = parseFloat(pcs.textIndent) || 0
+  // a run-in head floated beside the paragraph (amsart's "Abstract.", theorem heads) shortens its first line
+  const r = document.createRange()
+  r.selectNodeContents(el)
+  const first = [...r.getClientRects()].find((x) => x.width > 0)
+  const box = el.getBoundingClientRect()
+  const intrude = first ? Math.max(0, first.left - box.left - (parseFloat(pcs.paddingLeft) || 0) - (parseFloat(pcs.borderLeftWidth) || 0) - indent) : 0
+  if (indent + intrude > 0.01) items.push({ k: 'box', w: indent + intrude })
+  const amsthm = getComputedStyle(el).getPropertyValue('--amsthm').trim() === '1'
+  // a floated theorem head: with amsthm its spaces and the 5pt gap after it are glue of the first line
+  // (the float cannot stretch, so what they gain or lose is carried to the line's first space)
+  const head = !el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : null
+  const thm = head?.classList.contains('env-head') && intrude > 0 ? head.querySelector('.thm-head:not(.proof-head)') : null
+  if (amsthm && thm) headGlue(items, thm)
+  let sf = 1000
+  let word: Piece[] = []
+  let ready = true
+  /** a word may follow glue only if TeX is to hyphenate it */
+  let afterGlue = false
+  const flush = () => {
+    if (!word.length) return
+    const text = word.map((p) => p.text).join('')
+    // break offsets within the word: after explicit hyphens, and hyphenation points of its letters
+    const cuts = new Map<number, 'ex' | 'hy'>()
+    for (let i = 0; i < text.length - 1; i++) if (text[i] === '-' && text[i + 1] !== '-' && i > 0) cuts.set(i + 1, 'ex')
+    if (afterGlue && !text.includes('-')) {
+      let a = 0
+      while (a < text.length && !isLetter(text[a])) a++
+      let b = a
+      while (b < text.length && isLetter(text[b])) b++
+      if (b > a && !/[A-Za-z0-9]/.test(text.slice(b))) for (const k of hyphenPoints(text.slice(a, b))) cuts.set(a + k, 'hy')
+    }
+    const offs = [...cuts.keys()].sort((x, y) => x - y)
+    let at = 0
+    const pieceAt = (o: number) => {
+      let acc = 0
+      for (const p of word) {
+        if (o < acc + p.text.length) return { p, o: o - acc }
+        acc += p.text.length
+      }
+      const last = word[word.length - 1]
+      return { p: last, o: last.text.length }
+    }
+    // widths of the word up to each cut, so kerns and ligatures across a hyphenation point stay in
+    const pre = (to: number) => {
+      let acc = 0
+      let w = 0
+      let cw = 0
+      for (const p of word) {
+        const b = Math.min(to, acc + p.text.length)
+        if (b > acc) {
+          const m = textWidth(p.font, p.text.slice(0, b - acc))
+          w += m.w
+          cw += m.cw
+        }
+        acc += p.text.length
+      }
+      return { w, cw }
+    }
+    const boxes = (from: number, to: number) => {
+      const a = pre(from)
+      const b = pre(to)
+      return { w: b.w - a.w, cw: b.cw - a.cw }
+    }
+    for (const o of [...offs, text.length]) {
+      const bx = boxes(at, o)
+      items.push({ k: 'box', w: bx.w, cw: bx.cw })
+      if (o < text.length) {
+        const { p, o: po } = pieceAt(o)
+        const type = cuts.get(o)!
+        items.push({ k: 'pen', w: type === 'hy' ? p.font.hyphen : 0, p: type === 'hy' ? LATEX_PARAMS.hyphenpenalty : LATEX_PARAMS.exhyphenpenalty, f: true, hy: type === 'hy', pos: p.pos + po })
+      }
+      at = o
+    }
+    word = []
+    afterGlue = false
+  }
+  let headGap = 0
+  let headFlex = false
+  const space = (f: Font, at: number, nobreak: boolean) => {
+    flush()
+    const last = items[items.length - 1]
+    if (!last || last.k === 'glue') return // leading or doubled spaces
+    if (headGap) {
+      const pt = 96 / 72.27
+      items.push({ k: 'glue', w: headGap, y: headFlex ? pt : 0, z: headFlex ? pt : 0, pos: at, adv: f.adv, nobreak: true })
+      headGap = 0
+      return
+    }
+    let { space: w, stretch: y, shrink: z } = f
+    // a control space (~) is always a plain interword space
+    const s = nobreak ? 1000 : sf
+    if (s !== 1000) {
+      if (s >= 2000) w += f.extra
+      y = (y * s) / 1000
+      z = (z * 1000) / s
+    }
+    items.push({ k: 'glue', w, y, z, pos: at, adv: f.adv, nobreak })
+    afterGlue = true
+  }
+  node.forEach((child, offset) => {
+    const at = pos + 1 + offset
+    if (child.isText) {
+      const dom = view.domAtPos(at + 1)
+      const host = dom.node.nodeType === 3 ? dom.node.parentElement : (dom.node as Element)
+      const f = fontOf(host ?? el)
+      if (!f.ready) ready = false
+      const t = child.text!
+      let i = 0
+      while (i < t.length) {
+        const c = t[i]
+        if (c === ' ' || c === ' ' || c === '\n' || c === '\t') {
+          space(f, at + i, c === ' ')
+          i++
+          continue
+        }
+        let j = i
+        while (j < t.length && !/[  \n\t]/.test(t[j])) {
+          const code = sfCode(t[j])
+          if (code) sf = code > 1000 && sf < 1000 ? 1000 : code
+          j++
+        }
+        word.push({ text: t.slice(i, j), font: f, pos: at + i })
+        i = j
+      }
+      return
+    }
+    flush()
+    afterGlue = false
+    headGap = 0
+    if (child.type.name === 'hardBreak') {
+      // \\ and \newline: \hfil\break
+      items.push({ k: 'pen', w: 0, p: 10000 }, { k: 'glue', w: 0, y: 0, z: 0, fil: true }, { k: 'pen', w: 0, p: -10000 })
+      sf = 1000
+      return
+    }
+    const d = view.nodeDOM(at) as HTMLElement | null
+    if (!d || !(d instanceof HTMLElement)) return
+    const cs = getComputedStyle(d)
+    const w = d.getBoundingClientRect().width + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0)
+    items.push({ k: 'box', w })
+    // \footnote keeps the space factor of what precedes it; math sets 1000
+    if (child.type.name !== 'footnote') sf = 1000
+    // a theorem head ends with \\labelsep or amsthm's \\thm@headsep (5pt) and \\ignorespaces: the space after it is
+    // that gap, fixed in LaTeX's \\newtheorem, 5pt plus1pt minus1pt (and the head's own spaces stretch) with amsthm
+    const th = d.matches('.thm-head') ? d : d.querySelector('.thm-head')
+    if (th) {
+      headGap = (5 * 96) / 72.27
+      headFlex = amsthm && !th.classList.contains('proof-head')
+      if (headFlex) headGlue(items, th, true)
+    }
+  })
+  flush()
+  if (!ready) return null
+  // \unskip, then \penalty10000 \parfillskip \penalty-10000 (with TeX's final break counting as hyphenated)
+  while (items.length && items[items.length - 1].k === 'glue') items.pop()
+  items.push({ k: 'pen', w: 0, p: 10000 }, { k: 'glue', w: 0, y: 0, z: 0, fil: true }, { k: 'pen', w: 0, p: -10000, f: true, final: true })
+  return items
+}
+
+/**
+ * The glue of an amsthm head already drawn as one box: the interword spaces inside it ("Theorem 1 (Note).")
+ * and, for a floated head, \\thm@headsep's stretch and shrink. Natural widths are in the box already.
+ */
+function headGlue(items: Item[], th: Element, inline = false) {
+  const b = th.querySelector('b, i') ?? th
+  const f = fontOf(b)
+  const spaces = (th.textContent ?? '').replace(/\s+$/, '').split(' ').length - 1
+  for (let i = 0; i < spaces; i++) items.push({ k: 'glue', w: 0, y: f.stretch, z: f.shrink, carry: true, nobreak: true })
+  if (!inline) items.push({ k: 'glue', w: 0, y: 96 / 72.27, z: 96 / 72.27, carry: true, nobreak: true })
+}
+
+/* ------------------------------------------------------------- the plugin */
+
+const key = new PluginKey<DecorationSet>('texbreak')
+
+/** decorations of one paragraph, positions relative to the paragraph's start */
+interface Rel {
+  br: { at: number; hy: boolean }[]
+  ws: { at: number; px: number }[]
+}
+
+const SAFETY = 0.25 // px left free at the end of a line so rounding never wraps the last word
+
+function decorate(items: Item[], width: number, base: number): Rel | null {
+  const res = breakParagraph(items, width)
+  if (!res) return null
+  const out: Rel = { br: [], ws: [] }
+  for (const line of res.lines) {
+    const end = items[line.end]
+    // the glue is set against a width a hair short of \hsize (rounding must never push a word over)
+    let L = end.k === 'pen' ? end.w : 0
+    let Y = 0
+    let Z = 0
+    let F = 0
+    for (let i = line.start; i < line.end; i++) {
+      const it = items[i]
+      if (it.k === 'pen') continue
+      // the browser draws the words a hair off TeX's widths (it rounds advances): fill the line as drawn
+      L += it.k === 'box' && it.cw !== undefined ? it.cw : it.w
+      if (it.k === 'glue') {
+        if (it.fil) F++
+        else Y += it.y
+        Z += it.z
+      }
+    }
+    const s = width - SAFETY - L
+    const short: Line = { ...line, sign: 0, ratio: 0, fil: false }
+    if (s > 0 && (F > 0 || Y > 0)) Object.assign(short, { sign: 1, fil: F > 0, ratio: F > 0 ? s / F : s / Y })
+    else if (s < 0 && Z > 0) Object.assign(short, { sign: -1, ratio: Math.min(1, -s / Z) })
+    const set = glueWidths(items, short)
+    // glue inside a box we cannot stretch (a floated head): its change goes to the line's first real space
+    let carry = 0
+    for (const [i, w] of set) {
+      const g = items[i] as Extract<Item, { k: 'glue' }>
+      if (g.carry) carry += w - g.w
+    }
+    if (carry) {
+      for (const [i, w] of set) {
+        const g = items[i] as Extract<Item, { k: 'glue' }>
+        if (!g.carry && g.pos !== undefined) {
+          set.set(i, w + carry)
+          break
+        }
+      }
+    }
+    for (const [i, w] of set) {
+      const g = items[i] as Extract<Item, { k: 'glue' }>
+      if (g.pos === undefined) continue
+      const px = Math.round((w - (g.adv ?? 0)) * 1000) / 1000
+      if (Math.abs(px) > 0.001) out.ws.push({ at: g.pos - base, px })
+    }
+    if (end.k === 'glue' && end.pos !== undefined) out.br.push({ at: end.pos + 1 - base, hy: false })
+    else if (end.k === 'pen' && end.pos !== undefined) out.br.push({ at: end.pos - base, hy: !!end.hy })
+  }
+  return out
+}
+
+const cache = new WeakMap<PMNode, { key: string; rel: Rel | null }>()
+
+function compute(view: EditorView): { decos: Decoration[]; sig: string } {
+  const decos: Decoration[] = []
+  const sig: string[] = []
+  view.state.doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true
+    if (node.type.name !== 'paragraph' || !node.childCount) return false
+    const el = view.nodeDOM(pos) as HTMLElement | null
+    if (!el || !(el instanceof HTMLElement) || !el.getClientRects().length) return false
+    const cs = getComputedStyle(el)
+    if (cs.textAlign !== 'justify') return false
+    // the exact content width (clientWidth rounds to whole pixels)
+    const width = parseFloat(cs.width) - (cs.boxSizing === 'border-box' ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0) : 0)
+    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.textTransform}`
+    let c = cache.get(node)
+    if (!c || c.key !== k) {
+      const items = paragraphItems(view, node, pos, el)
+      if (!items) return false // fonts loading: try again when they are
+      c = { key: k, rel: decorate(items, width, pos) }
+      cache.set(node, c)
+    }
+    if (!c.rel) return false
+    sig.push(`${pos}:${JSON.stringify(c.rel)}`)
+    decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'tex-par' }))
+    for (const b of c.rel.br) {
+      const at = pos + b.at
+      decos.push(
+        Decoration.widget(
+          at,
+          () => {
+            const s = document.createElement('span')
+            s.className = 'tex-br'
+            if (b.hy) s.append(Object.assign(document.createElement('span'), { className: 'tex-hy', textContent: '-' }))
+            s.append(document.createElement('br'))
+            return s
+          },
+          { side: -2, key: `tb${b.hy ? 'h' : ''}${at}`, ignoreSelection: true },
+        ),
+      )
+    }
+    for (const w of c.rel.ws) decos.push(Decoration.inline(pos + w.at, pos + w.at + 1, { style: `word-spacing:${w.px}px` }))
+    return false
+  })
+  return { decos, sig: sig.join('|') }
+}
+
+export const TexBreak = Extension.create({
+  name: 'texBreak',
+  addProseMirrorPlugins() {
+    let scheduled = false
+    let last = ''
+    const run = (view: EditorView) => {
+      scheduled = false
+      if (view.isDestroyed) return
+      const { decos, sig } = compute(view)
+      if (sig === last) return
+      last = sig
+      view.dispatch(view.state.tr.setMeta(key, decos).setMeta('addToHistory', false))
+    }
+    const schedule = (view: EditorView) => {
+      if (scheduled) return
+      scheduled = true
+      requestAnimationFrame(() => run(view))
+    }
+    return [
+      new Plugin<DecorationSet>({
+        key,
+        state: {
+          init: () => DecorationSet.empty,
+          apply(tr, set, _o, state) {
+            const meta = tr.getMeta(key) as Decoration[] | undefined
+            if (meta) return DecorationSet.create(state.doc, meta)
+            return set.map(tr.mapping, tr.doc)
+          },
+        },
+        props: {
+          decorations: (state) => key.getState(state),
+        },
+        view(view) {
+          const again = () => {
+            fontCache.clear()
+            last = ''
+            schedule(view)
+          }
+          document.fonts?.addEventListener('loadingdone', again)
+          const ro = new ResizeObserver(() => schedule(view))
+          ro.observe(view.dom)
+          schedule(view)
+          return {
+            update: (v) => schedule(v),
+            destroy: () => {
+              document.fonts?.removeEventListener('loadingdone', again)
+              ro.disconnect()
+            },
+          }
+        },
+      }),
+    ]
+  },
+})
