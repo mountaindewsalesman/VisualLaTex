@@ -274,9 +274,15 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       const width = Number(n.attrs?.width ?? 0.6).toFixed(2)
       const align = n.attrs?.align ?? 'center'
       const placement = align === 'left' ? '\\raggedright' : align === 'right' ? '\\raggedleft' : '\\centering'
-      const graphic = `\\includegraphics[width=${width}\\linewidth]{${file}}`
+      const opts = n.attrs?.opts as string | null | undefined
+      const graphic = opts !== null && opts !== undefined ? `\\includegraphics${opts ? `[${opts}]` : ''}{${file}}` : `\\includegraphics[width=${width}\\linewidth]{${file}}`
       const caption = (n.attrs?.caption ?? '').trim()
       const label = n.attrs?.label ? `\n  \\label{${n.attrs.label}}` : ''
+      const fps = n.attrs?.float as string | null | undefined
+      if (fps !== null && fps !== undefined) {
+        // a float: its placement specifier as it was written (none: the class's default)
+        return `\\begin{figure}${fps ? `[${fps}]` : ''}\n  ${placement}\n  ${graphic}${caption ? `\n  \\caption{${escapeText(caption)}}` : ''}${label}\n\\end{figure}`
+      }
       if (caption || label) {
         return `\\begin{figure}[H]\n  ${placement}\n  ${graphic}${caption ? `\n  \\caption{${escapeText(caption)}}` : ''}${label}\n\\end{figure}`
       }
@@ -342,7 +348,7 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       if (n.attrs?.float) {
         const cap = n.attrs?.caption ? `\n\\caption{${String(n.attrs.caption).replace(/([&%$#_])/g, '\\$1')}}` : ''
         const lab = n.attrs?.label ? `\n\\label{${n.attrs.label}}` : ''
-        return `\\begin{table}[h]\n${place === 'center' ? '\\centering\n' : ''}${tab}${cap}${lab}\n\\end{table}`
+        return `\\begin{table}${n.attrs?.fps === null || n.attrs?.fps === undefined ? "[h]" : n.attrs.fps ? `[${n.attrs.fps}]` : ""}\n${place === 'center' ? '\\centering\n' : ''}${tab}${cap}${lab}\n\\end{table}`
       }
       if (place === 'center') return `\\begin{center}\n${tab}\n\\end{center}`
       return place === 'left' ? `\\noindent${tab}` : tab

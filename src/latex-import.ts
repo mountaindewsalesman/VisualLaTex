@@ -649,9 +649,12 @@ class Parser {
         if (name === 'includegraphics') {
           const opt = readOpt()
           const raw = readArg().trim()
-          const w = /width\s*=\s*([\d.]*)\s*\\(linewidth|textwidth|columnwidth)/.exec(opt ?? '')
+          // width=<fraction>\linewidth is the figure's width attribute (resizable); other sizes (height=,
+          // scale=, lengths, the natural size) are kept as graphicx's options
+          const o = (opt ?? '').trim()
+          const w = /^width\s*=\s*([\d.]*)\s*\\(linewidth|textwidth|columnwidth)\s*$/.exec(o)
           const file = resolveImage(raw) ?? raw
-          const fig: JSONContent = { type: 'figure', attrs: { file, name: file.split('/').pop(), width: w ? Math.min(1, parseFloat(w[1] || '1')) : 0.6 } }
+          const fig: JSONContent = { type: 'figure', attrs: { file, name: file.split('/').pop(), width: w ? Math.min(1, parseFloat(w[1] || '1')) : 0.6, opts: w ? null : o } }
           if (inlineOnly) this.text(`[${raw}]`, st)
           else this.pushBlock(fig)
           continue
@@ -886,7 +889,7 @@ class Parser {
           const blocks = this.subBlocks(inner, st, centered ? 'center' : 'left')
           const tbl = blocks.find((x) => x.type === 'table')
           if (tbl) {
-            tbl.attrs = { ...tbl.attrs, float: true, ...(tCap ? { caption: tCap.replace(/\\([&%$#_{}])/g, '$1') } : {}), ...(tLabel ? { label: tLabel } : {}) }
+            tbl.attrs = { ...tbl.attrs, float: true, fps: /^\s*\[([^\]]*)\]/.exec(body)?.[1].trim() ?? '', ...(tCap ? { caption: tCap.replace(/\\([&%$#_{}])/g, '$1') } : {}), ...(tLabel ? { label: tLabel } : {}) }
             this.flush()
             this.blocks.push(tbl)
             return
@@ -907,6 +910,8 @@ class Parser {
         const fig = blocks.find((b) => b.type === 'figure')
         if (fig && caption) fig.attrs = { ...fig.attrs, caption: caption.replace(/\\([&%$#_{}])/g, '$1') }
         if (fig && figLabel) fig.attrs = { ...fig.attrs, label: figLabel }
+        // the placement specifier ('' when none: the class's default, tbp)
+        if (fig && base === 'figure') fig.attrs = { ...fig.attrs, float: /^\s*\[([^\]]*)\]/.exec(body)?.[1].trim() ?? '' }
         this.flush()
         // drop the paragraph produced by \caption when it was attached to a figure
         this.blocks.push(...(fig ? blocks.filter((b) => b.type !== 'paragraph') : blocks))

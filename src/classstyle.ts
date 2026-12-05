@@ -394,7 +394,7 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
     `${S} > h2:first-child { margin-top: -${topAdj(z.large, lh(z.large))} !important; }`,
     `#pages:not(.measuring) .ProseMirror > h1.pb:not([data-cmd="chapter"]) { margin-top: calc(var(--pb) - ${topAdj(z.Large, lh(z.Large))}) !important; }`,
     `#pages:not(.measuring) .ProseMirror > h2.pb { margin-top: calc(var(--pb) - ${topAdj(z.large, lh(z.large))}) !important; }`,
-    `@media print { #pages:not(.measuring) .ProseMirror > h1.pb:not([data-cmd="chapter"]) { margin-top: calc(var(--margin) - ${topAdj(z.Large, lh(z.Large))}) !important; } #pages:not(.measuring) .ProseMirror > h2.pb { margin-top: calc(var(--margin) - ${topAdj(z.large, lh(z.large))}) !important; } }`,
+    `@media print { #pages:not(.measuring) .ProseMirror > h1.pb:not([data-cmd="chapter"]) { margin-top: calc(var(--pbt, var(--margin)) - ${topAdj(z.Large, lh(z.Large))}) !important; } #pages:not(.measuring) .ProseMirror > h2.pb { margin-top: calc(var(--pbt, var(--margin)) - ${topAdj(z.large, lh(z.large))}) !important; } }`,
   ]
 }
 

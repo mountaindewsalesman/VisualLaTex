@@ -99,6 +99,7 @@ function applySettings() {
   pagesEl.style.setProperty('--margin-l', `${g.left ?? g.margin}px`)
   pagesEl.style.setProperty('--margin-r', `${g.right ?? g.margin}px`)
   pagesEl.style.setProperty('--text-w', `${p.width - (g.left ?? g.margin) - (g.right ?? g.margin)}px`)
+  pagesEl.style.setProperty('--text-h', `${p.height - g.margin - (g.bottom ?? g.margin)}px`)
   // TeX points (1/72.27in, not CSS's 1/72in); LaTeX's 11pt option sets \\normalsize at 10.95pt
   pagesEl.style.fontSize = `${((settings.fontSize === 11 ? 10.95 : settings.fontSize) * 96) / 72.27}px`
   pagesEl.classList.toggle('numbered-sections', settings.numberSections)
