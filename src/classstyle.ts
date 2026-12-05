@@ -1,5 +1,6 @@
 import { theoremCounterCss } from './envs'
 import { parseLength } from './vspace'
+import { listCss } from './lists'
 
 /*
  * How the document class and heading packages style titles and headings, so
@@ -281,9 +282,8 @@ export function bodyCss(preamble: string): string {
     `${S} :is(${amsClass ? '' : 'h1, h2, h3, '}.doc-title) + p, ${S} p[data-cont], ${S} li p, ${S} p[style*="center"], ${S} p[style*="right"], ${S} .env-body > p:first-child, ${S} p:has(> .raw-thm:first-child), ${S} p:has(> img.ProseMirror-separator:first-child + .raw-thm) { text-indent: 0; }`,
     `${S} .math-display { margin: ${ams ? '0.45em' : '0.6em'} 0; padding-top: 0; padding-bottom: 0; }`,
     `${S} .math-display.short-above { margin-top: ${ams ? '-0.25em' : '-0.24em'}; }`,
-    `${S} ul, ${S} ol { padding-left: ${ams ? '3.1em' : '2.5em'}; margin: ${ams ? '0.4em 0' : '0.6em 0'}; }`,
-    `${S} li > p { margin: 0; }`,
-    `${S} li + li { margin-top: ${ams ? '0' : '0.55em'}; }`,
+    // itemize / enumerate / description: margins, labels and skips of the class (lists.ts)
+    ...listCss(S, ams, size),
   ]
   const std = /^(article|report|book|extarticle|extreport)$/.test(cls?.[2]?.trim() ?? '')
   // \footnotesize and its baselineskip (8/9.5, 9/11, 10/12 pt)
@@ -374,11 +374,6 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
     `${S} .env-block[data-env="abstract"] > .env-body > :first-child { margin-top: 0; }`,
     // quote / quotation: list margins of 2.5em, no editor border
     `${S} .env-block:is([data-env="quote"], [data-env="quotation"]) { border: 0; padding: 0 ${px(2.5)}; margin: ${px(T.listTop)} 0 ${px(T.listBottom)}; }`,
-    // lists: \topsep, \itemsep + \parsep of the class (calibrated)
-    `${S} ul, ${S} ol { margin: ${px(T.listTop)} 0 ${px(T.listBottom)}; padding-left: ${px(2.5)}; }`,
-    `${S} li + li { margin-top: ${px(T.item)}; }`,
-    `${S} li li + li { margin-top: ${px(T.item * 0.5)}; }`,
-    `${S} li ul, ${S} li ol { margin: ${px(T.item * 0.5)} 0 0; padding-left: ${px(2.2)}; }`,
     `${S} .env-block:is([data-env="quote"], [data-env="quotation"], [data-env="abstract"]) > .env-head .env-name { display: none; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-name { display: inline; }`,
     `${S} .env-block[data-env="quote"] > .env-body > p { text-indent: 0; }`,

@@ -703,7 +703,8 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
   // a floated head (amsart's "Abstract.", a theorem head, a run-in \\subsection): TeX's width of its text
   const floatHead = intrude > 0 ? (!el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : el.previousElementSibling) : null
   const fix = floatHead && getComputedStyle(floatHead).float !== 'none' ? texCorrection(floatHead) : 0
-  if (indent + intrude > 0.01) items.push({ k: 'box', w: indent + intrude + fix, cw: indent + intrude })
+  // a negative indent (a description's first line starts \\itemindent before the list text) is a box of negative width
+  if (indent + intrude > 0.01 || indent < -0.01) items.push({ k: 'box', w: indent + intrude + fix, cw: indent + intrude })
   const amsthm = getComputedStyle(el).getPropertyValue('--amsthm').trim() === '1'
   // a floated theorem head: with amsthm its spaces and the 5pt gap after it are glue of the first line
   // (the float cannot stretch, so what they gain or lose is carried to the line's first space)
@@ -716,6 +717,14 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
       const dom = view.domAtPos(at + 1)
       const host = dom.node.nodeType === 3 ? dom.node.parentElement : (dom.node as Element)
       b.text(child.text!, fontOf(host ?? el), at)
+      // a description's label (\\descriptionlabel) is followed by \\labelsep, an unbreakable gap in the label box;
+      // amsart ends the label with a colon
+      const label = host?.closest('.desc-label')
+      if (label && !(offset + 1 < node.childCount && node.child(offset + 1).marks.some((m) => m.type.name === 'descLabel'))) {
+        if (getComputedStyle(label, '::after').content.includes(':')) b.text(':', fontOf(label as HTMLElement), at + child.nodeSize)
+        b.interrupt()
+        items.push({ k: 'box', w: parseFloat(getComputedStyle(label).paddingRight) || 0 })
+      }
       return
     }
     if (child.type.name === 'hardBreak') {

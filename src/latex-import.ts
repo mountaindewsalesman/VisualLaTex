@@ -18,6 +18,8 @@ interface Style {
   color?: string
   size?: string
   tcase?: 'upper' | 'lower' | 'sc'
+  /** the label of a description item (\item[label]) */
+  dlabel?: boolean
 }
 
 const HEADING_LEVEL: Record<string, number> = {
@@ -223,6 +225,7 @@ function stylesToMarks(st: Style): JSONContent['marks'] {
   if (st.code) marks.push({ type: 'code' })
   if (st.link) marks.push({ type: 'link', attrs: { href: st.link } })
   if (st.tcase) marks.push({ type: 'textCase', attrs: { case: st.tcase } })
+  if (st.dlabel) marks.push({ type: 'descLabel' })
   if (st.color || st.size) marks.push({ type: 'textStyle', attrs: { color: st.color ?? null, fontSize: st.size ?? null } })
   return marks.length ? marks : undefined
 }
@@ -676,6 +679,9 @@ class Parser {
           case 'textsc':
             style({ tcase: 'sc' })
             continue
+          case 'desclabel': // internal: the label of \item[label] in a description
+            style({ dlabel: true })
+            continue
           case 'MakeUppercase':
           case 'MakeTextUppercase':
           case 'uppercase':
@@ -825,11 +831,16 @@ class Parser {
         const content = items.map((it) => {
           let txt = it
           const opt = /^\s*\[([^\]]*)\]/.exec(txt)
-          if (opt) txt = `\\textbf{${opt[1]}} ` + txt.slice(opt[0].length)
+          // \item[label]: a description's label is bold, then \labelsep (set by the list, so the space after ] goes)
+          if (opt) txt = (base === 'description' ? `\\desclabel{${opt[1]}}` : `\\textbf{${opt[1]}} `) + (base === 'description' ? txt.slice(opt[0].length).replace(/^\s+/, '') : txt.slice(opt[0].length))
           const blocks = this.subBlocks(txt, st, null)
           return { type: 'listItem', content: blocks.length ? blocks : [{ type: 'paragraph' }] }
         })
-        if (content.length) this.pushBlock({ type: base === 'enumerate' ? 'orderedList' : 'bulletList', content })
+        // a list begun in a paragraph (no blank line before \\begin) is in horizontal mode: \\@trivlist adds \\partopsep only
+        // when the list starts in vertical mode
+        const hm = this.inlineBuf.some((n) => n.type !== 'text' || !!n.text!.trim())
+        const attrs = { ...(base === 'description' ? { desc: true } : {}), ...(hm ? { hm: true } : {}) }
+        if (content.length) this.pushBlock({ type: base === 'enumerate' ? 'orderedList' : 'bulletList', ...(Object.keys(attrs).length ? { attrs } : {}), content })
         return
       }
       case 'center':
