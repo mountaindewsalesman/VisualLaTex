@@ -29,6 +29,8 @@ import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeome
 import { Figure, insertImageFiles, insertFigureFiles, assetHooks, assetEvents } from './figure'
 import { Include, includeHooks } from './include'
 import { SlashCommands } from './slash'
+import { openPopover, caretRect, refocus } from './popover'
+import { refHooks } from './refs'
 import { dataUrlToBytes, SIZES, sizeCmdFromCss, DEFAULT_SETTINGS, type DocSettings } from './latex-export'
 import { fromLatex, parseMacros } from './latex-import'
 import { loadProject, loadAssets, saveProject, setLast, listProjects, lastProjectId, listFolders, folderChain, newId } from './storage'
@@ -181,15 +183,27 @@ const pagination = createPagination({
 })
 
 function includeSubfile() {
-  const name = window.prompt('Sub-file to include (created if it does not exist)', uniquePath(project, 'sections/section.tex'))
-  if (!name) return
-  let path = name.trim().replace(/^\/+/, '')
-  if (!extname(path)) path += '.tex'
-  if (!(path in project.files)) {
-    project.files[path] = { kind: 'tex', content: emptyDoc() }
-    commit()
-  }
-  insertInclude(path)
+  const { from } = editor.state.selection
+  openPopover({
+    anchor: caretRect(editor.view, from),
+    title: 'Sub-file to include (created if it does not exist)',
+    placeholder: 'sections/section.tex',
+    value: uniquePath(project, 'sections/section.tex'),
+    wide: true,
+    suggestions: () => Object.keys(project.files).filter((f) => project.files[f].kind === 'tex' && f !== active).map((f) => ({ label: f, value: f })),
+    onSubmit: (name) => {
+      refocus(editor.view)
+      if (!name) return
+      let path = name.trim().replace(/^\/+/, '')
+      if (!extname(path)) path += '.tex'
+      if (!(path in project.files)) {
+        project.files[path] = { kind: 'tex', content: emptyDoc() }
+        commit()
+      }
+      insertInclude(path)
+    },
+    onCancel: () => refocus(editor.view),
+  })
 }
 
 /** attributes that keep imported LaTeX details (\\label, \\chapter, \\section*) */
@@ -316,10 +330,20 @@ function stepSize(dir: 1 | -1): boolean {
 
 function setLink() {
   const prev = editor.getAttributes('link').href ?? ''
-  const url = window.prompt('Link URL (leave empty to remove)', prev)
-  if (url === null) return
-  if (!url) editor.chain().focus().extendMarkRange('link').unsetLink().run()
-  else editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run()
+  const { from, to } = editor.state.selection
+  openPopover({
+    anchor: caretRect(editor.view, to > from ? to : from),
+    title: 'Link URL (leave empty to remove)',
+    placeholder: 'https://…',
+    value: prev,
+    wide: true,
+    onSubmit: (url) => {
+      refocus(editor.view)
+      if (!url) editor.chain().focus().extendMarkRange('link').unsetLink().run()
+      else editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run()
+    },
+    onCancel: () => refocus(editor.view),
+  })
 }
 
 imageInput.addEventListener('change', async () => {
@@ -367,6 +391,9 @@ assetHooks.addImage = async (file) => {
   commit({ assets: true })
   return path
 }
+
+refHooks.docs = () => Object.entries(project.files).flatMap(([path, f]) => (f.kind !== 'tex' ? [] : path === active ? [editor.getJSON()] : [f.content]))
+refHooks.texts = () => Object.fromEntries(Object.entries(project.files).flatMap(([path, f]) => (f.kind === 'text' ? [[path, f.text]] : [])))
 
 includeHooks.exists = (path) => path in project.files
 includeHooks.open = (path) => {

@@ -3,6 +3,8 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
 import { highlightHtml } from './highlight'
 import { parseLength } from './vspace'
+import { openPopover, refocus } from './popover'
+import { citeSuggestions, labelSuggestions, parseRefCommand, isCiteCmd, isRefCmd } from './refs'
 import { envLabel, isTheoremLike, theoremHeadHtml, theoremInfo, theorems } from './envs'
 
 /*
@@ -72,12 +74,21 @@ export const EnvBlock = Node.create({
         tag.title = 'Click to change the environment'
         tag.addEventListener('mousedown', (e) => e.preventDefault())
         tag.addEventListener('click', () => {
-          const v = window.prompt('Environment and arguments, e.g. theorem[Pythagoras]', `${env}${current.attrs.args ?? ''}`)
-          if (!v) return
-          const m = /^\s*([A-Za-z@*]+)\s*([\s\S]*)$/.exec(v)
-          const pos = getPos()
-          if (!m || typeof pos !== 'number') return
-          editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { env: m[1], args: m[2].trim() }))
+          openPopover({
+            anchor: tag,
+            title: 'Environment and arguments',
+            placeholder: 'theorem[Pythagoras]',
+            value: `${env}${current.attrs.args ?? ''}`,
+            wide: true,
+            onSubmit: (v) => {
+              refocus(editor.view)
+              const m = /^\s*([A-Za-z@*]+)\s*([\s\S]*)$/.exec(v)
+              const pos = getPos()
+              if (!m || typeof pos !== 'number') return
+              editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { env: m[1], args: m[2].trim() }))
+            },
+            onCancel: () => refocus(editor.view),
+          })
         })
         head.append(name, tag)
       }
@@ -286,15 +297,46 @@ export const RawInline = Node.create({
         const { html, kind } = renderInlineCommand(current.attrs.latex)
         dom.className = `raw-inline raw-${kind}`
         dom.innerHTML = html
-        dom.title = `${current.attrs.latex}\nDouble-click to edit`
+        const c = parseRefCommand(current.attrs.latex)
+        dom.title = `${current.attrs.latex}\n${c && (isCiteCmd(c.cmd) || isRefCmd(c.cmd) || c.cmd === 'label') ? 'Click' : 'Double-click'} to edit`
       }
       paint()
+      const edit = () => {
+        const latex: string = current.attrs.latex
+        const cmd = parseRefCommand(latex)
+        const cite = !!cmd && isCiteCmd(cmd.cmd)
+        const ref = !!cmd && isRefCmd(cmd.cmd)
+        const label = !!cmd && cmd.cmd === 'label'
+        const keyed = cite || ref || label
+        const apply = (next: string) => {
+          const pos = getPos()
+          if (typeof pos !== 'number') return
+          if (!next.trim()) editor.view.dispatch(editor.state.tr.delete(pos, pos + current.nodeSize))
+          else editor.view.dispatch(editor.state.tr.setNodeAttribute(pos, 'latex', next.trim()))
+        }
+        openPopover({
+          anchor: dom,
+          title: cite ? `\\${cmd!.cmd}: keys (comma-separated)` : ref ? `\\${cmd!.cmd}: label` : label ? '\\label: name' : 'LaTeX',
+          placeholder: cite ? 'key1, key2' : keyed ? 'name' : '\\command{…}',
+          value: keyed ? cmd!.keys : latex,
+          suggestions: cite ? citeSuggestions : ref ? labelSuggestions : undefined,
+          list: cite,
+          wide: !keyed,
+          onSubmit: (v) => {
+            refocus(editor.view)
+            apply(keyed ? (v ? `\\${cmd!.cmd}${cmd!.opts}{${v}}` : '') : v)
+          },
+          onCancel: () => refocus(editor.view),
+        })
+      }
+      // references open on a single click; other raw commands on a double click
+      dom.addEventListener('click', () => {
+        const c = parseRefCommand(current.attrs.latex)
+        if (c && (isCiteCmd(c.cmd) || isRefCmd(c.cmd) || c.cmd === 'label')) edit()
+      })
       dom.addEventListener('dblclick', () => {
-        const v = window.prompt('LaTeX', current.attrs.latex)
-        const pos = getPos()
-        if (v == null || typeof pos !== 'number') return
-        if (!v.trim()) editor.view.dispatch(editor.state.tr.delete(pos, pos + current.nodeSize))
-        else editor.view.dispatch(editor.state.tr.setNodeAttribute(pos, 'latex', v.trim()))
+        const c = parseRefCommand(current.attrs.latex)
+        if (!c || !(isCiteCmd(c.cmd) || isRefCmd(c.cmd) || c.cmd === 'label')) edit()
       })
       return {
         dom,
