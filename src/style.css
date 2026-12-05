@@ -282,9 +282,10 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
   hyphens: auto;
   -webkit-hyphens: auto;
   word-wrap: break-word;
-  counter-reset: sec subsec subsubsec eq fig fn tab;
+  counter-reset: sec subsec subsubsec eq fig fn fnsym tab;
   caret-color: #000;
 }
+#pages:not(.measuring) .ProseMirror > .tp-first { margin-top: var(--tp-mt) !important; }
 #pages:not(.measuring) .ProseMirror > .pb, #pages:not(.measuring) .ProseMirror .pb-in { margin-top: var(--pb) !important; }
 /* a paragraph split between pages: the space carrying its remaining lines over */
 .pgap { user-select: none; }
@@ -303,7 +304,11 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .footnotes .fn sup { font-size: 0.7em; margin-right: 0.1em; }
 .fn-measure { position: absolute; visibility: hidden; left: -9999px; top: 0; }
 .ProseMirror sup.fn-mark { white-space: nowrap; cursor: pointer; font-size: 0.7em; line-height: 0; vertical-align: 0.6em; }
+@counter-style thanks-symbol { system: fixed; symbols: '∗' '†' '‡' '§' '¶' '‖' '∗∗' '††' '‡‡'; fallback: decimal; }
 .ProseMirror sup.fn-mark::before { counter-increment: fn; content: counter(fn); }
+/* \thanks: \@fnsymbol marks, set with \rlap (no width) */
+.ProseMirror sup.fn-mark[data-thanks]::before { counter-increment: fnsym; content: counter(fnsym, thanks-symbol); }
+.ProseMirror sup.fn-mark[data-thanks] { display: inline-block; width: 0; overflow: visible; }
 .ProseMirror sup.fn-mark:hover, .ProseMirror sup.fn-mark.selected { color: var(--accent); outline: 1px solid var(--accent-line); }
 .fn-editor { position: fixed; z-index: 60; width: 360px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,0.15); padding: 6px; }
 .fn-editor textarea { width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 0; font: 14px var(--paper-font); color: var(--ink); background: var(--surface); padding: 6px; resize: vertical; outline: none; }
@@ -323,11 +328,11 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .numbered-sections .ProseMirror h2::before { content: counter(sec) '.' counter(subsec); margin-right: 1em; }
 .numbered-sections .ProseMirror h3::before { content: counter(sec) '.' counter(subsec) '.' counter(subsubsec); margin-right: 1em; }
 /* \section*{…} and friends are unnumbered */
-.numbered-sections .ProseMirror :is(h1, h2, h3)[data-star] { counter-increment: none; counter-set: none; }
+.numbered-sections .ProseMirror :is(h1, h2, h3):is([data-star], [data-cmd="paragraph"], [data-cmd="subparagraph"]) { counter-increment: none; counter-set: none; }
 .tc-upper { text-transform: uppercase; }
 .tc-lower { text-transform: lowercase; }
 .tc-sc, .ProseMirror [style*="small-caps"] { font-family: 'LM Caps', 'CMU', serif; font-variant: normal !important; }
-.numbered-sections .ProseMirror :is(h1, h2, h3)[data-star]::before { content: none !important; }
+.numbered-sections .ProseMirror :is(h1, h2, h3):is([data-star], [data-cmd="paragraph"], [data-cmd="subparagraph"])::before { content: none !important; }
 .ProseMirror p[data-role="author"] { font-size: 1.2em; }
 .ProseMirror .doc-title { font-size: 1.728em; font-weight: 700; text-align: center; margin: 0.3em 0 0.6em; line-height: 1.2; }
 .ProseMirror ul, .ProseMirror ol { padding-left: 2.3em; margin: 0.3em 0 0.6em; }
@@ -867,7 +872,7 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
   .ProseMirror .page-break::after, .ProseMirror .is-empty::before { display: none; }
   #editor .ProseMirror { caret-color: transparent; }
   /* margins straddling a page break get truncated when printing: force the break instead */
-  #pages:not(.measuring) .ProseMirror > .pb { break-before: page; margin-top: var(--pbt, var(--margin)) !important; }
+  #pages:not(.measuring) .ProseMirror > .pb { break-before: page; margin-top: calc(var(--pbt, var(--margin)) + var(--pb-extra, 0px)) !important; }
   .ProseMirror > * { break-inside: avoid; }
   .ProseMirror > p:has(.pgap) { break-inside: auto; orphans: 1; widows: 1; }
   /* an environment or a list split between pages (pages.ts: splitContainer) */

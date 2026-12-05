@@ -24,6 +24,7 @@ import { codeEditor, languageFor, lowlight } from './highlight'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks } from './math'
 import { TexBreak } from './texbreak'
+import { AuthorCol } from './front'
 import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeometry, type Note } from './pages'
 import { Figure, insertImageFiles, insertFigureFiles, assetHooks, assetEvents } from './figure'
 import { Include, includeHooks } from './include'
@@ -142,6 +143,8 @@ const pickImage = () => imageInput.click()
 /** \\today as LaTeX prints it: "December 4, 2026" */
 const todayString = () => new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
 const escapeHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const FN_SYMBOLS = ['∗', '†', '‡', '§', '¶', '‖', '∗∗', '††', '‡‡']
+const fnSymbol = (n: number) => FN_SYMBOLS[n - 1] ?? String(n)
 const pagination = createPagination({
   container: pagesEl,
   sheets: $('#sheets'),
@@ -159,7 +162,8 @@ const pagination = createPagination({
       if (text) out.push({ html: `<i>Date</i>: ${escapeHtml(text)}.`, num: null, h: 0 })
     }
     node.descendants((n) => {
-      if (n.type.name === 'footnote') out.push({ html: textLatexToHtml(n.attrs.latex), num: ++counter.n, h: 0 })
+      // \thanks (in \maketitle) counts on its own and is marked *, †, ‡ … (\@fnsymbol)
+      if (n.type.name === 'footnote') out.push({ html: textLatexToHtml(n.attrs.latex), num: n.attrs.thanks ? fnSymbol((counter.s = (counter.s ?? 0) + 1)) : ++counter.n, h: 0 })
     })
     return out
   },
@@ -292,6 +296,7 @@ const editor = new Editor({
     RawBlock,
     Vspace,
     TextCaseMark,
+    AuthorCol,
     DescLabel,
     Footnote,
     RawInline,

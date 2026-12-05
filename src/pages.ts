@@ -90,14 +90,18 @@ interface Break {
   top?: number
   /** a break before a block inside a container (an environment, a list) rather than a top-level one */
   nested?: boolean
+  /** space that belongs to the block itself and stays at the top of the page (a chapter's \\vspace*, a title page's gap); in print it is added to the margin */
+  extra?: number
   /** a break inside a paragraph before part `piece` of the inline formula at pos, which is broken across lines */
   piece?: number
   /** pages of floats between this break's page and the page it breaks to */
   skip?: number
   /** in print, the space above the block on its sheet (the top margin and the top floats) */
   ptop?: number
-  /** the first block of the document, moved down by floats at the top of the first page */
+  /** the document's first block, moved down by floats at the top of the first page */
   first?: boolean
+  /** the document's first block on a title page, moved down by its own space above (the stretch before the block) */
+  tpFirst?: boolean
 }
 
 /** a float: where pagination sets it (pages.ts and floats.ts) */
@@ -134,7 +138,7 @@ interface Piece {
 export interface Note {
   html: string
   /** printed number, or null for unnumbered notes such as amsart's date */
-  num: number | null
+  num: number | string | null
   h: number
 }
 
@@ -146,6 +150,8 @@ interface Item {
   bottom: number
   manual: boolean
   keepWithNext: boolean
+  /** its natural margin-top (measured without the page breaks' margins) */
+  marginTop: number
   notes: Note[]
 }
 
@@ -381,7 +387,20 @@ function measureGlue(root: HTMLElement, cg: ClassGlue): Glue[] {
       if (prev) {
         const gap = Math.max(0, r.top - prev.bottom)
         // collapsed margins: the larger one is the space, as \addvspace keeps the larger skip
-        const [s, t] = mt >= prev.mb ? glueShares(cg, el, true) : glueShares(cg, prev.el, false)
+        // a run-in head floats beside the paragraph after it, whose margin is the head's beforeskip
+        const runIn = el.tagName === 'P' && el.previousElementSibling instanceof HTMLElement && el.previousElementSibling.matches('h3[data-cmd]') ? el.previousElementSibling : null
+        // \@startsection skips its beforeskip right after a heading (\@nobreak): only the afterskip is left
+        const afterHead = /^H[1-3]$/.test(el.tagName) && /^H[1-3]$/.test(prev.el.tagName) && !el.matches('[data-cmd]')
+        const owner = runIn ?? (afterHead ? prev.el : mt >= prev.mb ? el : prev.el)
+        const above = runIn ? true : afterHead ? false : mt >= prev.mb
+        let [s, t] = glueShares(cg, owner, above)
+        // a heading's skips are \@startsection's (classstyle.ts puts them in custom properties, in px)
+        const hs = /^H[1-3]$/.test(owner.tagName) ? getComputedStyle(owner) : null
+        const own = hs ? (above ? [hs.getPropertyValue('--g-above-s'), hs.getPropertyValue('--g-above-t')] : ['0', hs.getPropertyValue('--g-below-t')]).map((v) => parseFloat(v)) : null
+        if (own && own.every((v) => !isNaN(v))) {
+          s = gap > 0 ? Math.min(1, own[0] / gap) : 0
+          t = gap > 0 ? own[1] / gap : 0
+        }
         // \\parskip before each paragraph; the parskip package's (paragraphs spaced apart) has plus 2pt,
         // and is a list's \\parsep too
         const ps = el.tagName === 'P' || (spaced && el.tagName === 'LI') ? (spaced ? 2 : 1) * parskip : 0
@@ -507,7 +526,7 @@ export function createPagination(opts: {
   sheets: HTMLElement
   geometry: () => PageGeometry
   /** footnotes a top-level node puts on its page; counter numbers them in order */
-  notes?: (node: PMNode, counter: { n: number }) => Note[]
+  notes?: (node: PMNode, counter: { n: number; s?: number }) => Note[]
   /** running heads from the second page on (amsart's headings): the centred text of even and odd pages */
   heads?: () => { even: string; odd: string } | null
 }) {
@@ -619,7 +638,7 @@ export function createPagination(opts: {
     const contentTop = (k: number) => k * pitch + g.margin
     const contentBottom = (k: number) => k * pitch + g.height - (g.bottom ?? g.margin)
 
-    const counter = { n: 0 }
+    const counter: { n: number; s?: number } = { n: 0 }
     syncFigures(view)
     opts.container.classList.add('measuring')
     if (!layoutDisplays(opts.container)) markShortDisplays(opts.container)
@@ -676,6 +695,7 @@ export function createPagination(opts: {
         bottom: el.offsetTop + el.offsetHeight,
         manual: node.type.name === 'pageBreak',
         keepWithNext: node.type.name === 'heading' || node.type.name === 'title',
+        marginTop: parseFloat(getComputedStyle(el).marginTop) || 0,
         notes: opts.notes ? opts.notes(node, counter) : [],
       })
     })
@@ -784,8 +804,29 @@ export function createPagination(opts: {
     const fs = parseFloat(pcs.fontSize) || 16
     const lhPx = parseFloat(pcs.lineHeight) || fs * 1.2
     const lineDepth = Math.max(0, (lhPx - 1.417 * fs) / 2 + 0.29 * fs)
+    // \maketitle in report/book (a titlepage) and the report's abstract page are set between \null\vfil … \vfil\null and
+    // \newpage's \vfil: three equal stretches, one above the block and two below, so it starts a third of the free space down
+    const tpOn = getComputedStyle(view.dom).getPropertyValue('--titlepage').trim() === '1'
+    const tpGroup = (el: HTMLElement) => (el.matches('.doc-title, p[data-role]') ? 'title' : el.matches('.env-block[data-env="abstract"]') ? 'abstract' : null)
+    const tpGap = new Map<number, number>()
+    if (tpOn) {
+      for (let i = 0; i < items.length; i++) {
+        const kind = tpGroup(items[i].el)
+        if (!kind || (i > 0 && tpGroup(items[i - 1].el) === kind)) continue
+        let j = i
+        while (j + 1 < items.length && tpGroup(items[j + 1].el) === kind) j++
+        const cs = getComputedStyle(view.dom)
+        const tail = parseFloat(cs.getPropertyValue(kind === 'title' ? '--tp-tail-title' : '--tp-tail-abs')) || 0
+        const own = items.slice(i, j + 1).reduce((a, it) => a + it.notes.reduce((b, n) => b + n.h, 0), 0)
+        const avail = limit(0, own) - contentTop(0)
+        const end = items[i].marginTop + (items[j].bottom - items[i].top) + tail
+        tpGap.set(i, Math.max(0, (avail - end) / 3))
+        i = j
+      }
+    }
     /** the depth of a page's last line (\\@pagedp): a descender's, as most lines have one */
     const lastDepth = 0.194 * fs
+
     let offset = 0
     let prevBottom = 0
     let forceNext = false
@@ -859,13 +900,28 @@ export function createPagination(opts: {
       if (it.keepWithNext && next && !next.manual) h = next.top - it.top + Math.min(next.bottom - next.top, 40)
       const k = Math.floor(top / pitch)
       let target: number | null = null
+      // \chapter and \part start a page (\clearpage); its head keeps its own space above (\vspace*{50pt})
+      const chapter = it.node.type.name === 'heading' && /^(chapter|part)$/.test(it.node.attrs.cmd ?? '')
+      const tpAt = tpGap.get(i)
+      let extra = chapter ? it.marginTop : 0
+      if (tpAt !== undefined) extra = it.marginTop + tpAt
       let newPage = k
       let fromPage = k
       if (forceNext) {
         fromPage = breakPage
         newPage = placer.nextTextPage(breakPage)
-        target = textTop(newPage)
+        target = textTop(newPage) + extra
+
         forceNext = false
+      } else if ((chapter || tpAt !== undefined) && i > 0) {
+        const prevPage = Math.max(0, Math.floor((prevBottom + offset - 1) / pitch))
+        fromPage = prevPage
+        newPage = placer.nextTextPage(prevPage)
+        target = textTop(newPage) + extra
+      } else if (tpAt !== undefined) {
+        // the document's first block: its space above is the gap
+        breaks.push({ pos: it.pos, margin: Math.round((it.marginTop + tpAt) * 10) / 10, tpFirst: true })
+        offset += tpAt
       } else if (top < contentTop(k) - 0.5 && i > 0) {
         // landed in a top margin / gap after an oversized block
         target = textTop(k)
@@ -890,9 +946,10 @@ export function createPagination(opts: {
       }
       if (target !== null && i > 0) {
         const margin = target - prevBottom - offset
-        const b: Break = { pos: it.pos, margin: Math.round(margin * 10) / 10, ptop: printTop(target, newPage), skip: Math.max(0, newPage - fromPage - 1) }
+        const b: Break = { pos: it.pos, margin: Math.round(margin * 10) / 10, ptop: printTop(target, newPage), skip: Math.max(0, newPage - fromPage - 1), ...(extra ? { extra } : {}) }
         breaks.push(b)
         startPage(newPage, it.top, b)
+
         offset += target - top
       }
       setLast(it.bottom + offset - lineDepth, it.bottom)
@@ -906,6 +963,13 @@ export function createPagination(opts: {
         forceNext = true
         breakPage = Math.floor((it.top + offset) / pitch)
         // \\newpage fills the rest of the page (\\vfil): its notes stay at the bottom
+        ends[breakPage] = Infinity
+      }
+      // the page after a title page or abstract page starts (\newpage)
+      if (tpOn && tpGroup(it.el) && !(items[i + 1] && tpGroup(items[i + 1].el) === tpGroup(it.el))) {
+        forceNext = true
+        breakPage = Math.floor((it.top + offset) / pitch)
+        // \newpage fills the page: its notes stay at the bottom
         ends[breakPage] = Infinity
       }
       prevBottom = it.bottom
@@ -1169,10 +1233,22 @@ export function createPagination(opts: {
             }
             const node = state.doc.nodeAt(b.pos)
             if (!node) continue
+            // a title page's first block carries its own space above it (--tp-mt)
+            if (b.tpFirst) {
+              decos.push(Decoration.node(b.pos, b.pos + node.nodeSize, { class: 'tp-first', style: `--tp-mt:${b.margin}px` }))
+              continue
+            }
             // in print, a page of floats before this block is a sheet of its own: an empty block breaks to it
             for (let s = 0; s < (b.skip ?? 0); s++) decos.push(Decoration.widget(b.pos, fpSkip, { side: -1, ignoreSelection: true, key: `fpskip-${s}` }))
-            const style = `--pb:${b.margin}px` + (b.ptop !== undefined ? `; --pbt:${b.ptop}px` : '')
-            decos.push(Decoration.node(b.pos, b.pos + node.nodeSize, { class: b.first ? 'pb0' : b.nested ? 'pb-in' : 'pb', style }))
+            const style = `--pb:${b.margin}px` + (b.ptop !== undefined ? `; --pbt:${b.ptop}px` : '') + (b.extra ? `; --pb-extra:${b.extra}px` : '')
+            const attrs = { class: b.first ? 'pb0' : b.nested ? 'pb-in' : 'pb', style }
+            decos.push(Decoration.node(b.pos, b.pos + node.nodeSize, attrs))
+            // a run-in head (\paragraph) floats beside the paragraph after it: both move down together
+            if (node.type.name === 'heading' && /^(sub)?paragraph$/.test(node.attrs.cmd ?? '')) {
+              const end = b.pos + node.nodeSize
+              const nx = state.doc.nodeAt(end)
+              if (nx?.type.name === 'paragraph') decos.push(Decoration.node(end, end + nx.nodeSize, attrs))
+            }
           }
           for (const m of meta.marks) {
             const node = state.doc.nodeAt(m.pos)
@@ -1180,6 +1256,7 @@ export function createPagination(opts: {
             decos.push(Decoration.node(m.pos, m.pos + node.nodeSize, m.here ? { class: 'fl-here' } : { class: 'fl-abs', style: `--fl-y:${m.y}px` }))
           }
           return DecorationSet.create(state.doc, decos)
+
         }
         return set.map(tr.mapping, tr.doc)
       },

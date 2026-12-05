@@ -306,6 +306,21 @@ class Parser {
     return out.filter((n) => n.type !== 'text' || n.text)
   }
 
+  /**
+   * \@author as article.cls sets it: one tabular column per \and (the authorCol mark), the \and kept between
+   * them as a raw command the stylesheet spaces (1em plus .17fil).
+   */
+  authorColumns(src: string): JSONContent[] {
+    const parts = splitTop(src, /\\and(?![a-zA-Z])/)
+    const out: JSONContent[] = []
+    parts.forEach((part, i) => {
+      if (i) out.push({ type: 'rawInline', attrs: { latex: '\\and' } })
+      const nodes = this.inlineTrim(part, {})
+      for (const n of nodes) out.push({ ...n, marks: [...(n.marks ?? []), { type: 'authorCol' }] })
+    })
+    return out
+  }
+
   /** Inline nodes with surrounding whitespace removed (headings, cells…). */
   inlineTrim(src: string, st: Style): JSONContent[] {
     const out = this.inline(src, st)
@@ -598,7 +613,7 @@ class Parser {
           const noDate = this.meta.date !== undefined && this.meta.date.trim() === ''
           this.pushBlock({ type: 'title', attrs: { maketitle: true, ...(noDate ? { nodate: true } : {}) }, content: this.inlineTrim(this.meta.title ?? '', {}) })
           if (this.meta.author)
-            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'author' }, content: this.inline(this.meta.author.replace(/\s*\\and\b\s*/g, ' \\qquad '), {}) })
+            this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'author' }, content: this.authorColumns(this.meta.author) })
           if (this.meta.date !== undefined && this.meta.date.trim() !== '')
             this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'date' }, content: this.inline(this.meta.date, {}) })
           else if (this.meta.date === undefined && !amsDate)
@@ -747,9 +762,10 @@ class Parser {
             this.text(url, { ...st, link: url })
             continue
           }
-          case 'footnote': {
+          case 'footnote':
+          case 'thanks': {
             readOpt()
-            this.inlineBuf.push({ type: 'footnote', attrs: { latex: readArg().trim() } })
+            this.inlineBuf.push({ type: 'footnote', attrs: { latex: readArg().trim(), ...(name === 'thanks' ? { thanks: true } : {}) } })
             continue
           }
           case 'bfseries':

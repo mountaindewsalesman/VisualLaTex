@@ -1,5 +1,6 @@
 import { theoremCounterCss } from './envs'
 import { parseLength } from './vspace'
+import { PX, STD_SIZE, TOPSEP, above, below, planAbstract, planHeading, planHeadingAfterHeading, planChapter, planRunIn, planTitle } from './sectioning'
 import { listCss } from './lists'
 
 /*
@@ -308,7 +309,11 @@ export function bodyCss(preamble: string): string {
   const quad = fn[0] === 8 ? 1.062515 : fn[0] === 9 ? 1.027771 : 1.000003
   if (std) r.push(`#pages .footnotes .fn { text-indent: 0; } #pages .footnotes .fn sup { display: inline-block; box-sizing: border-box; width: ${((1.8 * quad * fn[0] * 96) / 72.27).toFixed(3)}px; margin: 0; text-align: right; line-height: 0; }`)
   if (ams) r.push(`#pages .footnotes .fn { text-indent: 0; } #pages .footnotes .fn sup { margin: 0 0 0 ${((12 * 96) / 72.27).toFixed(3)}px; }`)
-  if (std) r.push(...standardClassCss(S, size, fontPx))
+  const chapterClass = /^(report|book|extreport)$/.test(cls?.[2]?.trim() ?? '')
+  // report and book set \maketitle on a page of its own (\if@titlepage); article does with the titlepage option
+  const opts = cls?.[1] ?? ''
+  const titlepage = chapterClass ? !/\bnotitlepage\b/.test(opts) : /\btitlepage\b/.test(opts)
+  if (std) r.push(...standardClassCss(S, size, fontPx, chapterClass, titlepage))
   if (ams) {
     // amsart's \\maketitle: title on a 42pt \\topskip, authors 30pt below in \\footnotesize, then the
     // \\Small abstract between 3pc margins (calibrated against pdflatex)
@@ -360,27 +365,60 @@ const STD_SKIP: Record<number, number> = { 9: 11, 10: 12, 10.95: 13.6, 12: 14.5,
  * class sets them (heading sizes in em of the body font; spacing calibrated
  * against pdflatex output).
  */
-export const STD_TUNE = { listTop: 0.96, listBottom: 0.65, item: 0.96, title: 3.39, author: 1.32, date: 0.9, afterTitle: 2.42, secBefore: 1.57, secAfter: 0.92, subBefore: 1.27, subAfter: 0.71 }
-function standardClassCss(S: string, size: number, fontPx: number): string[] {
+export const STD_TUNE = { listTop: 0.96, listBottom: 0.65, item: 0.96 }
+function standardClassCss(S: string, size: number, fontPx: number, chapters: boolean, titlepage: boolean): string[] {
   const z = STD_SIZES[size >= 12 ? 12 : size === 11 ? 11 : 10]
   const body = size >= 12 ? 12 : size === 11 ? 10.95 : 10
   const em = (pt: number) => `${Math.round((pt / body) * 1000) / 1000}em`
   const lh = (pt: number) => Math.round(((STD_SKIP[pt] ?? pt * 1.2) / pt) * 1000) / 1000
   const px = (e: number) => `${Math.round(e * fontPx * 100) / 100}px`
   const T = STD_TUNE
+  const zk = size >= 12 ? 12 : size === 11 ? 11 : 10
+  const Z = STD_SIZE[zk]
+  const TP = planTitle(Z, zk)
+  const AB = planAbstract(Z, zk)
+  const pxp = (pt: number) => `${Math.round(pt * PX * 1000) / 1000}px`
+  const P = { section: planHeading('section', Z), subsection: planHeading('subsection', Z), subsubsection: planHeading('subsubsection', Z) }
+  // the last block of the title (what \@maketitle ends with), by what is below its last baseline, and what follows it
+  const lasts: [string, number][] = [
+    ['.doc-title:not(:has(+ p[data-role]))', below(TP.title.lineHeight, TP.title.size)],
+    ['p[data-role="author"]:not(:has(+ p[data-role="date"]))', below(TP.author.lineHeight, TP.author.size)],
+    ['p[data-role="date"]', below(TP.date.lineHeight, TP.date.size)],
+  ]
+  const [nS, nBS] = Z.normalsize
+  const bBody = below(nBS, nS)
+  const afterTitle = lasts.flatMap(([sel, bl]) => [
+    // a paragraph: the glue, then its line's \baselineskip
+    `${S} ${sel} + p:not([data-role]) { margin-top: ${pxp(TP.afterGlue + bBody - bl)}; }`,
+    // the abstract: \topsep+\partopsep again, its head set at \small's \baselineskip
+    `${S} ${sel} + .env-block[data-env="abstract"] { margin-top: ${pxp(TP.afterGlue + TP.topsep[0] + AB.lineHeight - above(AB.lineHeight, AB.size, true) - bl)}; }`,
+    // a heading: \addvspace{beforeskip} merges with the 1.5em (the larger stays) and the \baselineskip of its style
+    ...(['section', 'subsection', 'subsubsection'] as const).map(
+      (k, i) => `${S} ${sel} + h${i + 1}:not([data-cmd]) { margin-top: ${pxp(TP.topsep[0] + Math.max(1.5 * Z.em, P[k].glueAbove[0]) + P[k].lineHeight - above(P[k].lineHeight, P[k].size, true) - bl)}; }`,
+    ),
+  ])
   // how much lower a heading's baseline sits in its line box than a body line's (calibrated)
   const bodyLh = ({ 10: 12, 10.95: 13.6, 12: 14.5 } as Record<number, number>)[body]
   const topAdj = (pt: number, lineH: number) => `${Math.round(((lineH * pt - bodyLh) / 2 + 0.388 * (pt - body)) * (96 / 72.27) * 100) / 100}px`
-  return [
-    // \maketitle: \vskip 2em, {\LARGE title}, \vskip 1.5em, {\large authors}, \vskip 1em, {\large date}, \vskip 1.5em
-    `${S} .doc-title { font-size: ${em(z.LARGE)}; ${lmFont(z.LARGE)}; font-weight: 400; line-height: ${lh(z.LARGE)}; margin: ${px(T.title)} 0 0; }`,
-    `${S} p[data-role="author"] { font-size: ${em(z.large)}; ${lmFont(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.author)} 0 0; text-indent: 0; white-space: pre-wrap; }`,
-    `${S} p[data-role="date"] { font-size: ${em(z.large)}; ${lmFont(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.date + 0.55)} 0 0; text-indent: 0; text-align: center; }`,
-    `${S} :is(.doc-title, p[data-role="author"], p[data-role="date"]):not(:has(+ p[data-role])) { margin-bottom: ${px(T.afterTitle)}; }`,
-    `${S} :is(p[data-role="author"], p[data-role="date"]) + p[data-role="date"] { margin-top: ${px(T.date)}; }`,
-    // abstract: centred bold heading, then a \small quotation
-    `${S} .env-block[data-env="abstract"] { border: 0; padding: 0; margin: 0 ${px(2.5)} 0; font-size: ${em(z.small)}; ${lmFont(z.small)}; line-height: ${lh(z.small)}; }`,
-    `${S} .env-block[data-env="abstract"] > .env-head { display: block; text-align: center; margin-bottom: 0.67em; }`,
+  const out = [
+    ...(chapters ? chapterCss(S, Z, P) : []),
+    // \maketitle (sectioning.ts planTitle): \vskip 2em, {\LARGE title}, \vskip 1.5em, {\large authors}, \vskip 1em, {\large date},
+    // then \end{center}'s \topsep+\partopsep and \vskip 1.5em. Margins give the baseline distances of that vertical list.
+    `${S} .doc-title { font-size: ${em(TP.title.size)}; ${lmFont(TP.title.size)}; font-weight: 400; line-height: ${pxp(TP.title.lineHeight)}; margin: ${pxp(TP.title.marginTop)} 0 0; }`,
+    // each author is a tabular column (front.ts): a centred line of columns, top-aligned, the \and between them 1em plus .17fil
+    `${S} p[data-role="author"] { display: flex; justify-content: center; align-items: flex-start; font-size: ${em(TP.author.size)}; ${lmFont(TP.author.size)}; line-height: ${pxp(TP.author.lineHeight)}; margin: ${pxp(TP.author.marginTop)} 0 0; text-indent: 0; }`,
+    `${S} p[data-role="author"]::before, ${S} p[data-role="author"]::after { content: ''; flex: 1 1 0; }`,
+    `${S} p[data-role="author"] > .au-col { display: block; flex: 0 0 auto; text-align: center; white-space: nowrap; padding: 0 ${pxp(6)}; }`,
+    `${S} p[data-role="author"] > .raw-and { display: block; flex: 0.17 1 ${pxp(Z.em)}; min-width: 0; font-size: 0; }`,
+    `${S} p[data-role="date"] { font-size: ${em(TP.date.size)}; ${lmFont(TP.date.size)}; line-height: ${pxp(TP.date.lineHeight)}; margin: ${pxp(TP.date.marginTop)} 0 0; text-indent: 0; text-align: center; }`,
+    `${S} p[data-role="author"] + p[data-role="date"] { margin-top: ${pxp(TP.date.marginTop)}; }`,
+    // the author box is a row of n * \baselineskip, TeX's tabular is (n-1) * \baselineskip + .3\baselineskip deep: date and what
+    // follows are placed from the last row's baseline
+    `${S} .doc-title:has(+ p[data-role="author"]) { margin-bottom: 0; }`,
+    ...afterTitle,
+    // abstract: centred bold heading, \small quotation between margins of 2.5em
+    `${S} .env-block[data-env="abstract"] { border: 0; padding: 0; margin: ${pxp(TP.topsep[0] + AB.lineHeight - above(AB.lineHeight, AB.size, true))} ${px(2.5)} 0; font-size: ${em(AB.size)}; ${lmFont(AB.size)}; line-height: ${pxp(AB.lineHeight)}; }`,
+    `${S} .env-block[data-env="abstract"] > .env-head { display: block; text-align: center; margin-bottom: ${pxp(AB.headGap)}; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-name { font: inherit; font-weight: 700; color: inherit; letter-spacing: 0; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-tag { position: absolute; right: -2.5em; top: 0; }`,
     `${S} .env-block[data-env="abstract"] > .env-body > p { text-indent: 1.5em; }`,
@@ -390,19 +428,106 @@ function standardClassCss(S: string, size: number, fontPx: number): string[] {
     `${S} .env-block:is([data-env="quote"], [data-env="quotation"], [data-env="abstract"]) > .env-head .env-name { display: none; }`,
     `${S} .env-block[data-env="abstract"] > .env-head .env-name { display: inline; }`,
     `${S} .env-block[data-env="quote"] > .env-body > p { text-indent: 0; }`,
-    // \section \Large, \subsection \large, \subsubsection \normalsize, all bold
-    `${S} h1:not([data-cmd="chapter"]):not([data-cmd="part"]) { font-size: ${em(z.Large)}; ${lmFont(z.Large)}; line-height: ${lh(z.Large)}; margin: ${px(T.secBefore)} 0 ${px(T.secAfter)}; }`,
-    `${S} h2 { font-size: ${em(z.large)}; ${lmFont(z.large)}; line-height: ${lh(z.large)}; margin: ${px(T.subBefore)} 0 ${px(T.subAfter)}; }`,
-    `${S} h3 { font-size: 1em; margin: ${px(T.subBefore)} 0 ${px(T.subAfter)}; }`,
+    // \section \Large, \subsection \large, \subsubsection \normalsize, all bold: sizes, \baselineskip and the skips
+    // above and below are \@startsection's (sectioning.ts), the margins make the baseline distances TeX has
+    `${S} h1:not([data-cmd]) { font-size: ${em(P.section.size)}; ${lmFont(P.section.size)}; line-height: ${P.section.lineHeight * PX}px; margin: ${P.section.marginTop * PX}px 0 ${P.section.marginBottom * PX}px; }`,
+    `${S} h2:not([data-cmd]) { font-size: ${em(P.subsection.size)}; ${lmFont(P.subsection.size)}; line-height: ${P.subsection.lineHeight * PX}px; margin: ${P.subsection.marginTop * PX}px 0 ${P.subsection.marginBottom * PX}px; }`,
+    `${S} h3:not([data-cmd]) { font-size: ${em(P.subsubsection.size)}; ${lmFont(P.subsubsection.size)}; line-height: ${P.subsubsection.lineHeight * PX}px; margin: ${P.subsubsection.marginTop * PX}px 0 ${P.subsubsection.marginBottom * PX}px; }`,
     `#pages.numbered-sections .ProseMirror :is(h1, h2, h3)::before { margin-right: 1em; }`,
-    // space above a heading is dropped at the top of a page, and its baseline goes where a first
-    // line's would (\\topskip): a taller heading line box would otherwise sit lower
+    // the glue TeX puts above and below, for the page breaker (pages.ts reads these)
+    ...(['section', 'subsection', 'subsubsection'] as const).map((k, i) => {
+      const g = P[k]
+      const f = (v: number) => `${Math.round(v * PX * 1000) / 1000}px`
+      return `${S} h${i + 1}:not([data-cmd]) { --g-above-s: ${f(g.glueAbove[2])}; --g-above-t: ${f(g.glueAbove[1])}; --g-below-t: ${f(g.glueBelow[1])}; }`
+    }),
+    // a heading directly after a heading has no beforeskip (\@nobreak): the first one's afterskip + the second's \baselineskip
+    ...(['section', 'subsection', 'subsubsection'] as const).flatMap((a, i) =>
+      (['section', 'subsection', 'subsubsection'] as const).map((b, j) => `${S} h${i + 1}:not([data-cmd]) + h${j + 1}:not([data-cmd]) { margin-top: ${planHeadingAfterHeading(a, b, Z) * PX}px; }`),
+    ),
+    // \paragraph, \subparagraph: the head floats at the start of the paragraph after it (\@xsect's \everypar sets
+    // the head, then \hskip 1em, in the paragraph's first line); only the beforeskip separates it from the line above
+    ...(['paragraph', 'subparagraph'] as const).flatMap((k) => {
+      const r = planRunIn(k, Z)
+      const f = (v: number) => `${Math.round(v * PX * 1000) / 1000}px`
+      return [
+        `${S} h3[data-cmd="${k}"] { float: left; font-size: 1em; line-height: inherit; margin: ${f(r.glueAbove[0])} ${f(r.gap)} 0 ${f(r.indent)}; --g-above-s: ${f(r.glueAbove[2])}; --g-above-t: ${f(r.glueAbove[1])}; }`,
+        `${S} h3[data-cmd="${k}"] + p { margin-top: ${f(r.glueAbove[0])}; text-indent: 0 !important; }`,
+      ]
+    }),
+    // space above a heading is dropped at the top of a page, and its baseline goes to \topskip (or its height)
     `${S} > :first-child:not(.doc-title) { margin-top: 0 !important; }`,
-    `${S} > h1:not([data-cmd="chapter"]):first-child { margin-top: -${topAdj(z.Large, lh(z.Large))} !important; }`,
-    `${S} > h2:first-child { margin-top: -${topAdj(z.large, lh(z.large))} !important; }`,
-    `#pages:not(.measuring) .ProseMirror > h1.pb:not([data-cmd="chapter"]) { margin-top: calc(var(--pb) - ${topAdj(z.Large, lh(z.Large))}) !important; }`,
-    `#pages:not(.measuring) .ProseMirror > h2.pb { margin-top: calc(var(--pb) - ${topAdj(z.large, lh(z.large))}) !important; }`,
-    `@media print { #pages:not(.measuring) .ProseMirror > h1.pb:not([data-cmd="chapter"]) { margin-top: calc(var(--pbt, var(--margin)) - ${topAdj(z.Large, lh(z.Large))}) !important; } #pages:not(.measuring) .ProseMirror > h2.pb { margin-top: calc(var(--pbt, var(--margin)) - ${topAdj(z.large, lh(z.large))}) !important; } }`,
+    ...(['section', 'subsection'] as const).flatMap((k, i) => {
+      const t = `${P[k].topAdj * PX}px`
+      const sel = `h${i + 1}:not([data-cmd])`
+      return [
+        `${S} > ${sel}:first-child { margin-top: -${t} !important; }`,
+        `#pages:not(.measuring) .ProseMirror > ${sel}.pb { margin-top: calc(var(--pb) - ${t}) !important; }`,
+        `@media print { #pages:not(.measuring) .ProseMirror > ${sel}.pb { margin-top: calc(var(--pbt, var(--margin)) - ${t}) !important; } }`,
+      ]
+    }),
+  ]
+  return titlepage ? [...out, ...titlepageCss(S, Z, zk)] : out
+}
+
+
+/**
+ * report and book: \chapter heads (sectioning.ts planChapter), section numbers "1.2" (\thesection is
+ * \thechapter.\arabic{section}), and secnumdepth 2: \subsubsection, \paragraph and \subparagraph are unnumbered.
+ */
+function chapterCss(S: string, Z: (typeof STD_SIZE)[10], P: Record<'section' | 'subsection' | 'subsubsection', ReturnType<typeof planHeading>>): string[] {
+  const C = planChapter(Z)
+  const f = (v: number) => `${Math.round(v * PX * 1000) / 1000}px`
+  const N = `#pages.numbered-sections ${S.replace('#pages ', '')}`
+  const H = `${S} h1[data-cmd="chapter"]`
+  return [
+    `${S} { counter-reset: sec subsec subsubsec eq fig fn fnsym tab chap; }`,
+    `${H} { font-size: ${C.title.size / Z.body}em; ${lmFont(C.title.size)}; line-height: ${f(C.title.lineHeight)}; text-align: left; margin: ${f(C.marginTopStar)} 0 ${f(C.marginBottom)}; }`,
+    // the "Chapter N" line is set \huge, 20pt above the title
+    `${N} h1[data-cmd="chapter"]:not([data-star]) { counter-increment: chap; counter-set: sec 0 subsec 0 subsubsec 0; margin-top: ${f(C.marginTop)}; }`,
+    `${N} h1[data-cmd="chapter"]:not([data-star])::before { content: 'Chapter ' counter(chap); display: block; margin: 0 0 ${f(C.tagGap)}; font-size: ${C.tag.size / C.title.size}em; line-height: ${f(C.tag.lineHeight)}; }`,
+    `${N} h1:not([data-cmd])::before { content: counter(chap) '.' counter(sec); }`,
+    `${N} h2::before { content: counter(chap) '.' counter(sec) '.' counter(subsec); }`,
+    `${N} h3:not([data-cmd])::before { content: none !important; }`,
+    `${S} > h1[data-cmd="chapter"]:first-child { margin-top: ${f(C.marginTopStar)} !important; }`,
+    `${N} > h1[data-cmd="chapter"]:not([data-star]):first-child { margin-top: ${f(C.marginTop)} !important; }`,
+    // (pages.ts starts every chapter on a new page and counts the head's own margin, the \vspace*{50pt}, as part of it)
+    // a section right after a chapter head: no beforeskip, the head's \vskip 40pt and the section's \baselineskip
+    `${S} h1[data-cmd="chapter"] + h1:not([data-cmd]) { margin-top: ${f(C.after.section)}; }`,
+    `${S} h1[data-cmd="chapter"] + h2:not([data-cmd]) { margin-top: ${f(C.after.subsection)}; }`,
+
   ]
 }
 
+/**
+ * \maketitle and abstract of the titlepage option (report and book always, article with the option); the titlepage
+ * environment sets  \null\vfil … \vfil\null  and \newpage adds a \vfil: pages.ts puts a third of the free space above.
+ *
+ *   \null\vfil \vskip 60\p@ \begin{center}
+ *     {\LARGE \@title \par} \vskip 3em  {\large \lineskip .75em \begin{tabular}[t]{c}\@author\end{tabular}\par}
+ *     \vskip 1.5em  {\large \@date}
+ *   \end{center}\par \@thanks \vfil\null
+ *   abstract: \null\vfil  \begin{center}\bfseries Abstract\end{center}  text  \par\vfil\null
+ */
+function titlepageCss(S: string, Z: (typeof STD_SIZE)[10], zk: 10 | 11 | 12): string[] {
+  const f = (v: number) => `${Math.round(v * PX * 1000) / 1000}px`
+  const [sL, bsL] = Z.LARGE
+  const [sl, bsl] = Z.large
+  const [nS, nBS] = Z.normalsize
+  const TP0 = TOPSEP[zk][0]
+  const bDate = below(bsl, sl)
+  const lasts = ['.doc-title', 'p[data-role="author"]', 'p[data-role="date"]']
+  // :not(.tp-bump) only raises specificity over the article rules; the .pb/.tp-first margins are !important and win when printing,
+  // while the measuring pass (which disables them) must see these natural margins
+  return [
+    `#pages { --titlepage: 1; --tp-tail-title: ${f(TP0 + nBS - bDate)}; --tp-tail-abs: ${f(nBS - below(nBS, nS))}; }`,
+    `${S} .doc-title:not(.tp-bump) { margin: ${f(Z.topskip + 60 + bsL - above(bsL, sL))} 0 0; }`,
+    `${S} p[data-role="author"] { margin-top: ${f(3 * Z.em + bsl - below(bsL, sL) - above(bsl, sl))}; }`,
+    `${S} p[data-role="author"] + p[data-role="date"], ${S} p[data-role="date"] { margin-top: ${f(above(bsl, sl) - 0.7 * bsl + 1.5 * Z.em + 1 + 0.683 * sl - above(bsl, sl))}; }`,
+    // no space-after rules: whatever follows starts a new page
+    ...lasts.map((sel) => `${S} ${sel} { margin-bottom: 0; padding-bottom: 0; }`),
+    // the abstract page: a centred bold heading and ordinary paragraphs at full width
+    `${S} .env-block[data-env="abstract"]:not(.tp-bump) { margin: ${f(Z.topskip + TP0 + nBS - above(nBS, nS, true))} 0 0; font-size: 1em; line-height: ${f(nBS)}; ${lmFont(nS)}; }`,
+    `${S} .env-block[data-env="abstract"] > .env-head { margin-bottom: ${f(TP0)}; }`,
+    `${S} .env-block[data-env="abstract"] > .env-body > p { text-indent: var(--parindent); }`,
+  ]
+}
