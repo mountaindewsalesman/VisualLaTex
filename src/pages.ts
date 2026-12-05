@@ -2,6 +2,7 @@ import { Node, Extension, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
+import { texJustify } from './texbreak'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -216,8 +217,11 @@ function measureNotes(notes: Note[], width: number): number {
     let h = noteHeights.get(key)
     if (h === undefined) {
       measureBox.innerHTML = noteHtml(n)
-      h = (measureBox.firstElementChild as HTMLElement).offsetHeight
-      noteHeights.set(key, h)
+      const fn = measureBox.firstElementChild as HTMLElement
+      // the same breaks as the sheet will draw (not cached while fonts are loading: the widths would be off)
+      const ok = texJustify(fn)
+      h = fn.offsetHeight
+      if (ok) noteHeights.set(key, h)
     }
     n.h = h
   }
@@ -360,11 +364,14 @@ export function createPagination(opts: {
   }
 
   let notesKey = ''
+  /** a footnote could not be set yet (fonts loading): draw them again at the next layout */
+  let fontsPending = false
   /** notes go right under the page's last line (LaTeX's \\raggedbottom), where `ends` has it */
   const renderNotes = (pageNotes: Note[][], g: PageGeometry, ends: number[]) => {
-    const k = JSON.stringify([pageNotes.map((ns) => ns?.map((n) => [n.num, n.html])), ends.map(Math.round)])
+    const k = JSON.stringify([pageNotes.map((ns) => ns?.map((n) => [n.num, n.html])), ends.map(Math.round), g.left ?? g.margin, g.right ?? g.margin])
     if (k === notesKey && opts.sheets.querySelector('.footnotes')) return
     notesKey = k
+    fontsPending = false
     opts.sheets.querySelectorAll('.sheet > .footnotes').forEach((e) => e.remove())
     const sheets = opts.sheets.children
     pageNotes.forEach((ns, i) => {
@@ -377,7 +384,9 @@ export function createPagination(opts: {
       else box.style.bottom = `${g.bottom ?? g.margin}px`
       box.innerHTML = ns.map(noteHtml).join('')
       sheets[i].append(box)
+      for (const fn of Array.from(box.children)) if (!texJustify(fn as HTMLElement)) fontsPending = true
     })
+    if (fontsPending) notesKey = ''
   }
 
   const layout = (view: EditorView) => {
