@@ -712,18 +712,47 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
   // a floated head (amsart's "Abstract.", a theorem head, a run-in \\subsection): TeX's width of its text
   const floatHead = intrude > 0 ? (!el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : el.previousElementSibling) : null
   const fix = floatHead && getComputedStyle(floatHead).float !== 'none' ? texCorrection(floatHead) : 0
-  if (indent + intrude > 0.01) items.push({ k: 'box', w: indent + intrude + fix, cw: indent + intrude })
+  // a negative indent (a description's first line starts \\itemindent before the list text) is a box of negative width
+  if (indent + intrude > 0.01 || indent < -0.01) items.push({ k: 'box', w: indent + intrude + fix, cw: indent + intrude })
   const amsthm = getComputedStyle(el).getPropertyValue('--amsthm').trim() === '1'
   // a floated theorem head: with amsthm its spaces and the 5pt gap after it are glue of the first line
   // (the float cannot stretch, so what they gain or lose is carried to the line's first space)
   const head = !el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : null
   const thm = head?.classList.contains('env-head') && intrude > 0 ? head.querySelector('.thm-head:not(.proof-head)') : null
   if (amsthm && thm) headGlue(items, thm)
+  let labelText = ''
+  let labelFont: Font = fontOf(el)
   node.forEach((child, offset) => {
     const at = pos + 1 + offset
     if (child.isText) {
       const dom = view.domAtPos(at + 1)
       const host = dom.node.nodeType === 3 ? dom.node.parentElement : (dom.node as Element)
+      // a description's label is one hbox (\\descriptionlabel in \\@labels): unbreakable, its spaces natural, then
+      // \\hskip\\labelsep (amsart ends the label with a colon)
+      const label = host?.closest('.desc-label') as HTMLElement | null
+      if (label) {
+        labelText += child.text!
+        labelFont = fontOf(host ?? el)
+        if (!(offset + 1 < node.childCount && node.child(offset + 1).marks.some((m) => m.type.name === 'descLabel'))) {
+          if (getComputedStyle(label, '::after').content.includes(':')) labelText += ':'
+          const f = labelFont
+          const parts = labelText.split(' ')
+          const pad = parseFloat(getComputedStyle(label).paddingRight) || 0
+          let w = (parts.length - 1) * f.space + pad
+          let cw = (parts.length - 1) * f.adv + pad
+          for (const x of parts) {
+            if (!x) continue
+            const m = textWidth(f, x)
+            w += m.w
+            cw += m.cw
+          }
+          b.interrupt()
+          items.push({ k: 'box', w, cw })
+          b.sf = 1000
+          labelText = ''
+        }
+        return
+      }
       b.text(child.text!, fontOf(host ?? el), at)
       return
     }
