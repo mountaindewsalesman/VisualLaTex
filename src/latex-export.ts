@@ -175,6 +175,10 @@ function inline(nodes: JSONContent[] | undefined, ctx: Ctx): string {
         break
       case 'rawInline': {
         const l = String(n.attrs?.latex ?? '')
+        if (l === '\\and') {
+          out += ' \\and '
+          break
+        }
         const next = nodes[i + 1]
         // a bare control word glued to following letters needs a terminator
         // a bare control word (or a theorem head like \sol[note]) glued to following letters gets a space
