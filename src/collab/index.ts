@@ -43,6 +43,8 @@ export interface CollabApp {
   backToLocal(was: 'host' | 'guest'): Promise<void>
   /** role, read-only state or participants changed */
   refresh(): void
+  /** removes a project from this browser's storage (the old host's copy after handing the session over) */
+  forgetLocal(id: string): Promise<void>
 }
 
 type Mode = 'off' | 'host' | 'guest'
@@ -281,11 +283,46 @@ export function createCollab(app: CollabApp) {
     openPanel()
   }
 
-  function stopHosting() {
+  /** the guests connected now, who could take over the session */
+  function heirs(): string[] {
+    if (mode !== 'host' || !host) return []
+    return host.peers().filter((pe) => pe.online && !pe.host && pe.username !== myName).map((pe) => pe.username)
+  }
+
+  async function stopHosting() {
     if (mode !== 'host' || !host) return
-    if (!confirm('Stop sharing? Everyone else is disconnected; the project stays here.')) return
-    host.stop()
-    finish('host')
+    const others = heirs()
+    if (!others.length) {
+      const c = await choose({
+        title: 'Stop sharing?',
+        html: '<p>The links stop working. The project stays in your library.</p>',
+        buttons: [{ label: 'Cancel', value: '' }, { label: 'Stop sharing', value: 'stop', kind: 'primary' }],
+      })
+      if (c !== 'stop' || !host) return
+      host.stop()
+      finish('host')
+      return
+    }
+    const opts = others.map((n) => `<option>${esc(n)}</option>`).join('')
+    const c = await choose({
+      title: 'End the session?',
+      html: `<p><strong>Ending the session disconnects everyone else</strong> (${others.length === 1 ? esc(others[0]) : `${others.length} people`}); the project stays in your library.</p>
+        <p>Or keep it going for them: make someone else the host. <label class="choose-row">New host <select data-heir>${opts}</select></label></p>
+        <p class="choose-warn">Handing over moves the project to their computer and <strong>removes it from this device</strong>: you stay in the session as an editor, but you will not have a copy unless you download one.</p>`,
+      buttons: [
+        { label: 'Cancel', value: '' },
+        { label: 'Download a copy', value: 'zip', keepOpen: true },
+        { label: 'Make host…', value: 'heir' },
+        { label: 'End for everyone', value: 'stop', kind: 'danger' },
+      ],
+      onButton: (v) => {
+        if (v === 'zip') void downloadCopy()
+      },
+    })
+    if (c === 'stop' && host) {
+      host.stop()
+      finish('host')
+    } else if (c?.startsWith('heir:')) await makeHost(c.slice(5), true)
   }
 
   /** Back to working alone. */
@@ -453,11 +490,27 @@ export function createCollab(app: CollabApp) {
   }
 
   /** Hands the session to a connected guest; this browser joins it as an editor. */
-  async function makeHost(username: string) {
+  async function makeHost(username: string, confirmed = false) {
     if (mode !== 'host' || !host || !ydoc || !awareness || !mirror) return
-    if (!confirm(`Make ${username} the host?\n\n${username} gets the whole project and keeps it in their browser; everyone reconnects to them. Your copy stays in your library as an ordinary project that is no longer shared.`)) return
+    if (!confirmed) {
+      const c = await choose({
+        title: `Make ${username} the host?`,
+        html: `<p>${esc(username)} gets the whole project and keeps it on their computer; everyone reconnects to them.</p>
+          <p class="choose-warn"><strong>The project is removed from this device.</strong> You stay in the session as an editor, but if ${esc(username)} closes the project, the session ends and you will not have a copy. Download one first if you want to keep it.</p>`,
+        buttons: [
+          { label: 'Cancel', value: '' },
+          { label: 'Download a copy', value: 'zip', keepOpen: true },
+          { label: `Make ${username} the host`, value: 'go', kind: 'danger' },
+        ],
+        onButton: (v) => {
+          if (v === 'zip') void downloadCopy()
+        },
+      })
+      if (c !== 'go') return
+    }
     await app.flushSave()
     const localName = app.project().name
+    const localId = app.project().id
     app.toast(`Handing the session to ${username}…`)
     let r: { peerId: string; ticket: string; hostName: string }
     try {
@@ -477,7 +530,9 @@ export function createCollab(app: CollabApp) {
     bindActive()
     applyReadOnly()
     render()
-    app.toast(`${r.hostName} is the host now. Your copy of “${localName}” stays in your library as an ordinary local project; it is no longer the shared one.`)
+    // the new host has stored the project (transfer-ready): this device keeps no copy, as for any guest
+    await app.forgetLocal(localId)
+    app.toast(`${r.hostName} is the host now. “${localName}” lives on their computer and was removed from this device.`)
     let lastErr: Error | null = null
     for (let i = 0; i < 6; i++) {
       try {
@@ -654,7 +709,7 @@ export function createCollab(app: CollabApp) {
     }
     const foot = document.createElement('div')
     foot.className = 'share-foot'
-    if (mode === 'host') foot.innerHTML = '<button class="text-btn" data-stop>Stop sharing</button>'
+    if (mode === 'host') foot.innerHTML = '<button class="text-btn" data-stop>End session…</button>'
     else if (mode === 'guest') foot.innerHTML = `<button class="text-btn" data-zip>Download a copy (.zip)</button><button class="text-btn" data-leave>${ended ? 'Close' : 'Leave session'}</button>`
     panel.append(foot)
   }
@@ -678,7 +733,7 @@ export function createCollab(app: CollabApp) {
     else if (d.ban && host) {
       if (confirm(`Ban ${d.ban}? They are disconnected and cannot join again under this name.`)) host.ban(d.ban)
     } else if (d.unban && host) host.unban(d.unban)
-    else if ('stop' in d) stopHosting()
+    else if ('stop' in d) void stopHosting()
     else if ('leave' in d) leave()
     else if ('zip' in d) void downloadCopy()
   })
@@ -714,6 +769,48 @@ export function createCollab(app: CollabApp) {
     if ('zip' in t.dataset) void downloadCopy()
     else if ('leave' in t.dataset) finish('guest')
   })
+
+  /* --------------------------------------------------------- choice dialog */
+
+  type ChoiceButton = { label: string; value: string; kind?: 'primary' | 'danger'; keepOpen?: boolean }
+  /** A small modal with buttons; resolves the chosen value ('' or null: cancelled). A [data-heir] select in
+   *  the text turns the 'heir' button's value into 'heir:<name>'. */
+  function choose(o: { title: string; html: string; buttons: ChoiceButton[]; onButton?: (v: string) => void }): Promise<string | null> {
+    return new Promise((resolve) => {
+      const m = document.createElement('div')
+      m.className = 'modal'
+      m.id = 'choose-modal'
+      m.innerHTML = `<div class="modal-card name-card" role="dialog" aria-modal="true"><div class="modal-head"><strong>${esc(o.title)}</strong></div>
+        <div class="name-body">${o.html}</div><div class="name-foot"></div></div>`
+      const foot = m.querySelector('.name-foot') as HTMLElement
+      const done = (v: string | null) => {
+        m.remove()
+        resolve(v)
+      }
+      for (const b of o.buttons) {
+        const el = document.createElement('button')
+        el.type = 'button'
+        el.className = 'text-btn' + (b.kind ? ` ${b.kind}` : '')
+        el.textContent = b.label
+        el.addEventListener('click', () => {
+          o.onButton?.(b.value)
+          if (b.keepOpen) return
+          const heir = m.querySelector('[data-heir]') as HTMLSelectElement | null
+          done(b.value === 'heir' && heir ? `heir:${heir.value}` : b.value)
+        })
+        foot.append(el)
+      }
+      m.addEventListener('keydown', (e) => {
+        e.stopPropagation()
+        if (e.key === 'Escape') done(null)
+      })
+      m.addEventListener('mousedown', (e) => {
+        if (e.target === m) done(null)
+      })
+      document.body.append(m)
+      ;(foot.querySelector('.primary, .danger') as HTMLElement | null ?? foot.lastElementChild as HTMLElement | null)?.focus()
+    })
+  }
 
   /* --------------------------------------------------------- name dialog */
 
@@ -785,6 +882,14 @@ export function createCollab(app: CollabApp) {
     })
   }
 
+  // closing or reloading the tab while others are connected ends their session: ask first. Browsers show
+  // their own "Leave site?" wording; the Share panel's Stop sharing explains and offers a new host.
+  window.addEventListener('beforeunload', (e) => {
+    if (mode === 'host' && heirs().length) {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+  })
   // the host tells its guests when it goes (a closed tab also drops the connections)
   window.addEventListener('pagehide', () => {
     if (mode === 'host') host?.stop('The host closed the project.')

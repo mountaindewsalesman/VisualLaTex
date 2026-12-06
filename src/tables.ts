@@ -1,4 +1,5 @@
 import type { Node as PMNode } from '@tiptap/pm/model'
+import { unzoomed } from './zoom'
 import { parseLength } from './vspace'
 import type { EditorView } from '@tiptap/pm/view'
 import { Table, TableRow, TableCell, TableHeader } from '@tiptap/extension-table'
@@ -147,7 +148,7 @@ class LTableView {
     return true
   }
   private layout() {
-    if (this.dom.isConnected) layoutColumns(this.dom, this.table, this.colgroup, this.contentDOM)
+    if (this.dom.isConnected) unzoomed(() => layoutColumns(this.dom, this.table, this.colgroup, this.contentDOM))
   }
   private inCaption(t: Node | null) {
     return !!this.cap && !!t && this.cap.contains(t)

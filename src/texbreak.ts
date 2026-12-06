@@ -12,6 +12,7 @@
  * hyphenation point) and each space's width as word-spacing. The document itself is not changed.
  */
 import { Extension } from '@tiptap/core'
+import { unzoomed } from './zoom'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
@@ -1057,6 +1058,9 @@ const ATOMIC = 'sup, math-field, .ML__latex, img, svg, .katex'
  * returns false (leaving it alone) when a font is not loaded yet.
  */
 export function texJustify(el: HTMLElement): boolean {
+  return unzoomed(() => texJustifyNow(el))
+}
+function texJustifyNow(el: HTMLElement): boolean {
   const cs = getComputedStyle(el)
   const b = new ItemBuilder()
   const indent = parseFloat(cs.textIndent) || 0
@@ -1178,7 +1182,7 @@ export const TexBreak = Extension.create({
     const run = (view: EditorView) => {
       scheduled = false
       if (view.isDestroyed) return
-      const { decos, sig } = compute(view)
+      const { decos, sig } = unzoomed(() => compute(view))
       if (sig === last) return
       last = sig
       view.dispatch(view.state.tr.setMeta(key, decos).setMeta('addToHistory', false))

@@ -863,6 +863,7 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
 
 /* ----------------------------------------------------------------- print */
 @media print {
+  #pages { zoom: 1 !important; }
   .spell-error { text-decoration: none !important; }
   body { display: block; overflow: visible; background: #fff; height: auto; }
   .topbar, .toolbar, .drawer, .scrim, .modal, .toast, .slash-menu, .eq-num-toggle, .eq-grip, .figure-tools, .resize-handle, #files-panel, .ctx-menu { display: none !important; }
@@ -988,3 +989,13 @@ body.collab-readonly #files-panel [data-act] { display: none; }
 /* a translucent background over the text: no blend mode (in the dark theme the pages stay white, and
    'screen' turned the selected text white on white) */
 @media print { .collab-caret, .collab-caret::after { display: none !important; } .collab-sel { background: none !important; } }
+
+/* the session dialogs (ending it, handing it over) */
+#choose-modal .name-card { max-width: 460px; }
+#choose-modal .name-body p { margin: 0 0 10px; line-height: 1.45; }
+.choose-warn { border-left: 3px solid #c0392b; padding: 6px 10px; background: rgba(192, 57, 43, 0.06); }
+.choose-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.choose-row select { flex: 1; }
+#choose-modal .name-foot { flex-wrap: wrap; gap: 6px; }
+#choose-modal .text-btn.danger { background: #c0392b; border-color: #c0392b; color: #fff; }
+[data-theme='dark'] #choose-modal .text-btn.danger { background: #d0493b; border-color: #d0493b; }

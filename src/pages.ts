@@ -3,6 +3,7 @@ import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { texJustify } from './texbreak'
+import { unzoomed } from './zoom'
 import { floatSpec, syncFigures } from './figure'
 import { FloatPlacer, floatParams, type Flt } from './floats'
 import { layoutDisplays } from './display'
@@ -630,7 +631,8 @@ export function createPagination(opts: {
     if (fontsPending) notesKey = ''
   }
 
-  const layout = (view: EditorView) => {
+  const layout = (view: EditorView) => unzoomed(() => layoutNow(view))
+  const layoutNow = (view: EditorView) => {
     scheduled = false
     if (view.isDestroyed) return
     const g = opts.geometry()

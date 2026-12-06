@@ -10,6 +10,7 @@ MathfieldElement.soundsDirectory = null
 
 import { MATH_ALIASES, normalizeMath } from './aliases'
 import { MED_SKIP, THICK_SKIP } from './texbreak'
+import { unzoomed } from './zoom'
 
 const MACROS: Record<string, string> = Object.fromEntries(
   Object.entries(MATH_ALIASES).map(([k, v]) => [k, v]),
@@ -381,6 +382,9 @@ class SplitView {
 
   /** shows the formula in the parts `key` (a JSON Split) asks for; false if its rendering is not there yet */
   show(key: string | null): boolean {
+    return unzoomed(() => this.showNow(key))
+  }
+  private showNow(key: string | null): boolean {
     if (!key) {
       if (this.key) this.clear()
       return true
@@ -464,10 +468,20 @@ class SplitView {
  */
 type LiveMath = { display: boolean; latex: () => string; pos: () => number; take: (caret: number, unsaved: string | null) => void }
 const liveMath = new Set<LiveMath>()
+/** the transaction being applied came from another user (y-prosemirror marks those with its y-sync meta) */
+let remoteChange = false
+function isRemote(tr: { getMeta(k: string): unknown }): boolean {
+  const meta = (tr as unknown as { meta?: Record<string, unknown> }).meta ?? {}
+  return Object.keys(meta).some((k) => k.startsWith('y-sync') && (meta[k] as { isChangeOrigin?: boolean } | null)?.isChangeOrigin === true)
+}
 function handOff(display: boolean, latex: string, unsaved: string | null, at: number, caret: number) {
+  // A redraw of the same formula: the new field has the same LaTeX near the same place. Only a change
+  // from someone else may also have changed the formula itself. A local change that removes or converts
+  // a formula ($$ → display, Backspace on an empty one…) never hands the focus to another formula.
+  const otherOk = remoteChange
   // the new view's DOM is in the document once ProseMirror's update has finished
   queueMicrotask(() => {
-    const dist = (v: LiveMath) => Math.abs(v.pos() - at) + (v.latex() === latex ? 0 : 1000)
+    const dist = (v: LiveMath) => Math.abs(v.pos() - at) + (v.latex() === latex ? 0 : otherOk ? 1000 : Infinity)
     let best: LiveMath | null = null
     for (const v of liveMath) {
       if (v.display !== display || v.pos() < 0) continue
@@ -1052,6 +1066,15 @@ export const MathKeys = Extension.create({
     return [
       new Plugin({
         key: new PluginKey('mathKeys'),
+        // node views are destroyed while a transaction is applied: note whether it is a remote one (handOff)
+        // (transactions appended after a remote one are local: the flag holds until this task's updates are done)
+        filterTransaction(tr) {
+          if (isRemote(tr) && !remoteChange) {
+            remoteChange = true
+            queueMicrotask(() => (remoteChange = false))
+          }
+          return true
+        },
         props: {
           handleTextInput(view, from, to, text) {
             return text === '$' && startMath(view, from, to)

@@ -2,6 +2,7 @@ import { zipSync, strFromU8 } from 'fflate'
 import './style.css'
 import { Editor, Node, Extension, type JSONContent } from '@tiptap/core'
 import { VerticalMotion } from './vertical'
+import { zoomTarget, zoomLevel, setZoom } from './zoom'
 import { EditorState, Selection, TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { TextStyle, Color, FontSize } from '@tiptap/extension-text-style'
@@ -33,7 +34,7 @@ import { openPopover, caretRect, refocus } from './popover'
 import { refHooks } from './refs'
 import { dataUrlToBytes, SIZES, sizeCmdFromCss, DEFAULT_SETTINGS, type DocSettings } from './latex-export'
 import { fromLatex, parseMacros } from './latex-import'
-import { loadProject, loadAssets, saveProject, setLast, listProjects, lastProjectId, listFolders, folderChain, newId } from './storage'
+import { loadProject, loadAssets, saveProject, setLast, listProjects, lastProjectId, listFolders, folderChain, newId, deleteProject } from './storage'
 import {
   newProject, projectText, projectToFiles, texFileSource, filesToProject, uniquePath, basename, dirname, extname,
   isImagePath, emptyDoc, MIME, type Project, type AssetData,
@@ -540,6 +541,74 @@ document.addEventListener('visibilitychange', () => {
 
 const textCode = codeEditor($<HTMLTextAreaElement>('#text-editor'))
 const views = { pages: $('#scroller'), text: $('#text-view'), asset: $('#asset-view') }
+
+/* ------------------------------------------------------------------ zoom */
+
+const ZOOM_KEY = 'vlx:zoom'
+const zoomSel = $<HTMLSelectElement>('#zoom')
+zoomTarget($('#pages'))
+/** the zoom at which a page and a little room around it fill the window's width */
+function fitZoom(): number {
+  const sheet = document.querySelector('#sheets .sheet') as HTMLElement | null
+  const w = sheet?.offsetWidth || 816
+  return Math.max(0.25, Math.min(4, (views.pages.clientWidth - 48) / w))
+}
+/** sets the zoom, keeping the point at the middle of the window where it is */
+function applyZoom(choice: string) {
+  const sc = views.pages
+  const before = zoomLevel()
+  const z = choice === 'fit' ? fitZoom() : Number(choice) || 1
+  const mid = (sc.scrollTop + sc.clientHeight / 2) / before
+  setZoom(z)
+  sc.scrollTop = mid * zoomLevel() - sc.clientHeight / 2
+  // a page wider than the window: show its middle
+  sc.scrollLeft = Math.max(0, (sc.scrollWidth - sc.clientWidth) / 2)
+  localStorage.setItem(ZOOM_KEY, choice)
+  if (![...zoomSel.options].some((o) => o.value === choice)) {
+    const o = document.createElement('option')
+    o.value = choice
+    zoomSel.append(o)
+  }
+  zoomSel.value = choice
+  // the menu shows the percentage, also for Fit and for steps between the listed ones
+  for (const o of zoomSel.options) o.textContent = o.value === 'fit' ? (choice === 'fit' ? `Fit (${Math.round(z * 100)}%)` : 'Fit') : `${Math.round(Number(o.value) * 100)}%`
+}
+zoomSel.addEventListener('change', () => {
+  const choice = zoomSel.value
+  // back to the text first: focusing can scroll, the zoom then sets the scroll position
+  editor.view.focus()
+  applyZoom(choice)
+})
+const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+function stepZoom(dir: number) {
+  const z = zoomLevel()
+  const next = dir > 0 ? ZOOM_STEPS.find((s) => s > z + 0.001) : [...ZOOM_STEPS].reverse().find((s) => s < z - 0.001)
+  if (next) applyZoom(String(next))
+}
+window.addEventListener('keydown', (e) => {
+  // Ctrl+Alt (Cmd+Option) with = − 0, leaving the browser's own Ctrl+= zoom alone
+  if (!(e.ctrlKey || e.metaKey) || !e.altKey) return
+  if (e.code === 'Equal' || e.code === 'NumpadAdd') stepZoom(1)
+  else if (e.code === 'Minus' || e.code === 'NumpadSubtract') stepZoom(-1)
+  else if (e.code === 'Digit0' || e.code === 'Numpad0') applyZoom('1')
+  else return
+  e.preventDefault()
+})
+// Ctrl+wheel over the pages zooms them, as in a word processor
+views.pages.addEventListener(
+  'wheel',
+  (e) => {
+    if (!e.ctrlKey) return
+    e.preventDefault()
+    const z = zoomLevel() * Math.exp(-e.deltaY * 0.002)
+    applyZoom(String(Math.round(Math.min(4, Math.max(0.25, z)) * 100) / 100))
+  },
+  { passive: false },
+)
+new ResizeObserver(() => {
+  if (zoomSel.value === 'fit') applyZoom('fit')
+}).observe(views.pages)
+requestAnimationFrame(() => applyZoom(localStorage.getItem(ZOOM_KEY) ?? '1'))
 function loadIntoEditor(content: JSONContent) {
   editor.commands.setContent(content, { emitUpdate: false })
   const { state } = editor.view
@@ -814,6 +883,7 @@ const collab = createCollab({
   active: () => active,
   toast,
   download,
+  forgetLocal: (id) => deleteProject(id),
   flushSave: async () => {
     if (collab.mode !== 'guest') {
       dirty = true
