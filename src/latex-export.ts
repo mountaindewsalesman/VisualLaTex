@@ -1,7 +1,7 @@
 import { textCaseLatex } from './textcase'
 import { vspaceLatex } from './vspace'
 import type { JSONContent } from '@tiptap/core'
-import { normalizeMath } from './aliases'
+import { normalizeMath, mathColorsToXcolor } from './aliases'
 
 export interface DocSettings {
   paper: 'letter' | 'a4'
@@ -64,7 +64,7 @@ export function escapeText(s: string): string {
 
 /** Clean up MathLive-specific output so any LaTeX distribution accepts it. */
 export function cleanMath(latex: string): string {
-  return normalizeMath(latex)
+  return mathColorsToXcolor(normalizeMath(latex))
     .replace(/\\placeholder(\[[^\]]*\])?\{[^}]*\}/g, '{}')
     .replace(/\\differentialD/g, '\\mathrm{d}')
     .replace(/\\capitalDifferentialD/g, '\\mathrm{D}')
