@@ -23,7 +23,8 @@ import { setEnvNamesFromPreamble } from './envs'
 import { SpellCheck, spellEnabled, setSpellEnabled, setDocumentDictionary } from './spell'
 import { codeEditor, languageFor, lowlight } from './highlight'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
-import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks } from './math'
+import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks, insertMathTemplate, ROOT_TEMPLATES } from './math'
+import { showMenu } from './menu'
 import { TexBreak } from './texbreak'
 import { LayoutEngine, setScroller } from './layout'
 import { AuthorCol } from './front'
@@ -1099,6 +1100,7 @@ const commands: Record<string, () => void> = {
   quote: () => editor.chain().focus().toggleBlockquote().run(),
   'math-inline': () => editor.chain().focus().insertInlineMath().run(),
   'math-display': () => editor.chain().focus().insertDisplayMath().run(),
+  'math-root': () => showMenu($('[data-cmd="math-root"]'), ROOT_TEMPLATES.map((r) => ({ label: `${r.label}   ${r.hint}`, action: () => insertMathTemplate(editor, r.latex) }))),
   image: pickImage,
   table: () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
   hr: () => editor.chain().focus().setHorizontalRule().run(),

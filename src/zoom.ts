@@ -37,7 +37,14 @@ function size() {
   box.style.height = `${target.offsetHeight * level + mt + mb}px`
 }
 
+/** --dev-px: one device pixel in the CSS pixels of the zoomed pages (math rules are never drawn thinner) */
+function setDevPx() {
+  document.documentElement.style.setProperty('--dev-px', `${1 / ((window.devicePixelRatio || 1) * level)}px`)
+}
+if (typeof window !== 'undefined') window.addEventListener('resize', setDevPx)
+
 function apply() {
+  setDevPx()
   if (!target) return
   target.style.transform = level === 1 ? '' : `scale(${level})`
   size()

@@ -8,7 +8,8 @@ import { MathfieldElement } from 'mathlive'
 MathfieldElement.fontsDirectory = new URL('fonts/', document.baseURI).href
 MathfieldElement.soundsDirectory = null
 
-import { MATH_ALIASES, normalizeMath } from './aliases'
+import { MATH_ALIASES, normalizeMath, ROOT_TEMPLATES } from './aliases'
+export { ROOT_TEMPLATES }
 import { MED_SKIP, THICK_SKIP, mathAtoms } from './texbreak'
 import { measure, requestScroll } from './layout'
 
@@ -111,6 +112,13 @@ const MATH_GLUE_CSS = `
   .ML__base > span[style="${THICK_SKIP}"] { width: calc(0.28em + var(--tex-thick, 0px)) !important; }
 `
 
+/*
+ * A rule's thickness on screen: TeX's 0.04em, but never less than one device pixel and always a whole
+ * number of them. A rule thinner than a pixel (0.4pt is 0.53px at 100 %) is drawn as a faint grey line
+ * or, at some zoom levels and positions, not at all; --dev-px (zoom.ts) is one device pixel in the
+ * element's own CSS pixels (zoomed lengths included). Printing keeps the exact width.
+ */
+const RULE = 'round(max(0.04em, var(--dev-px, 1px)), var(--dev-px, 1px))'
 let thinRules: CSSStyleSheet | null = null
 function useThinRules(mf: MathfieldElement) {
   const root = mf.shadowRoot
@@ -118,9 +126,18 @@ function useThinRules(mf: MathfieldElement) {
   if (!thinRules) {
     thinRules = new CSSStyleSheet()
     thinRules.replaceSync(`
-      .ML__frac-line:after { background: none !important; min-height: 1px !important; box-shadow: inset 0 0.04em 0 currentColor; }
-      .ML__sqrt-line:before { background: none !important; min-height: 1px !important; box-shadow: inset 0 0.04em 0 currentColor; }
-      .ML__latex .overline .overline-line:before, .ML__latex .underline .underline-line:before { border-bottom-width: 0 !important; height: 1px; box-shadow: inset 0 -0.04em 0 currentColor; }
+      :host { --vl-rule: 0.04em; --vl-rule: ${RULE}; }
+      @media print { :host { --vl-rule: 0.04em; } }
+      /*
+       * MathLive tints the root sign, the root bar and the brackets around the caret (.ML__contains-caret)
+       * and does not take the class off again when the field loses the focus, nor from the copies drawn
+       * for a split formula. A formula's colours are only ever the author's \\textcolor.
+       */
+      :host(:not(:focus)) :is(.ML__contains-caret.ML__close, .ML__contains-caret.ML__open, .ML__contains-caret > .ML__close, .ML__contains-caret > .ML__open, .ML__contains-caret .ML__sqrt-sign, .ML__contains-caret .ML__sqrt-line) { color: inherit; }
+      @media print { :is(.ML__contains-caret.ML__close, .ML__contains-caret.ML__open, .ML__contains-caret > .ML__close, .ML__contains-caret > .ML__open, .ML__contains-caret .ML__sqrt-sign, .ML__contains-caret .ML__sqrt-line) { color: inherit !important; } .ML__selection, .ML__contains-highlight { display: none; } }
+      .ML__frac-line:after { background: none !important; min-height: 1px !important; box-shadow: inset 0 var(--vl-rule) 0 currentColor; }
+      .ML__sqrt-line:before { background: none !important; min-height: 1px !important; box-shadow: inset 0 var(--vl-rule) 0 currentColor; }
+      .ML__latex .overline .overline-line:before, .ML__latex .underline .underline-line:before { border-bottom-width: 0 !important; height: 1px; box-shadow: inset 0 calc(-1 * var(--vl-rule)) 0 currentColor; }
       .ML__latex .overline .overline-line:after, .ML__latex .underline .underline-line:after { border-bottom-width: 0 !important; }
       ${MATH_GLUE_CSS}
     `)
@@ -149,7 +166,37 @@ function configureMathfield(mf: MathfieldElement) {
     '<=>': '\\iff',
     '+-': '\\pm',
     '...': '\\dots',
+    // n-th roots: sqrt (MathLive's own) is the square root, cbrt the cube root, nroot asks for the index
+    cbrt: '\\sqrt[3]{#?}',
+    nroot: '\\sqrt[#?]{#?}',
+    root: '\\sqrt[#?]{#?}',
+    '3rt': '\\sqrt[3]{#?}',
+    '4rt': '\\sqrt[4]{#?}',
   }
+  // Ctrl+Alt+R: n-th root with the selection (or a slot) as radicand and the cursor in the index
+  mf.keybindings = [
+    ...mf.keybindings,
+    { key: 'ctrl+alt+[KeyR]', command: ['insert', '\\sqrt[#?]{#@}', { selectionMode: 'placeholder' }] },
+    { key: 'cmd+alt+[KeyR]', command: ['insert', '\\sqrt[#?]{#@}', { selectionMode: 'placeholder' }] },
+  ]
+}
+
+/** Insert `latex` (a MathLive template: #@ selection, #? slot) at the caret of the formula being edited, starting a formula when the caret is in text. */
+export function insertMathTemplate(editor: Editor, latex: string) {
+  const into = (mf: MathfieldElement) => mf.executeCommand(['insert', latex, { selectionMode: 'placeholder', focus: true, feedback: false }])
+  const active = () => {
+    const a = document.activeElement
+    return a?.tagName === 'MATH-FIELD' && a.closest('.ProseMirror') ? (a as MathfieldElement) : null
+  }
+  const mf = active()
+  if (mf) return into(mf)
+  editor.chain().focus().insertInlineMath().run()
+  const wait = (n: number) => {
+    const m = active()
+    if (m) into(m)
+    else if (n < 20) requestAnimationFrame(() => wait(n + 1))
+  }
+  wait(0)
 }
 
 /** Focus the math field rendered for the node at `pos`. */

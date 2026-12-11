@@ -3,6 +3,7 @@ import Suggestion from '@tiptap/suggestion'
 import { PluginKey } from '@tiptap/pm/state'
 import { openPopover, caretRect, refocus, type Suggestion as PopItem } from './popover'
 import { citeSuggestions, labelSuggestions, type LabelInfo } from './refs'
+import { insertMathTemplate } from './math'
 
 export interface SlashItem {
   title: string
@@ -48,6 +49,7 @@ export function slashItems(pickImage: () => void, includeFile: () => void): Slas
     { title: 'Subsection', hint: '\\subsection  ·  ## ', keywords: 'heading h2 subsection', icon: 'H2', run: (e, r) => e.chain().focus().deleteRange(r).setNode('heading', { level: 2 }).run() },
     { title: 'Subsubsection', hint: '\\subsubsection  ·  ### ', keywords: 'heading h3 subsubsection', icon: 'H3', run: (e, r) => e.chain().focus().deleteRange(r).setNode('heading', { level: 3 }).run() },
     { title: 'Inline math', hint: '$  ·  Ctrl+M', keywords: 'math formula inline dollar', icon: 'x²', run: (e, r) => e.chain().focus().deleteRange(r).insertInlineMath().run() },
+    { title: 'Root', hint: 'cube, nth  ·  sqrt, cbrt, nroot in math', keywords: 'math root sqrt square cube nth radical', icon: '√', run: (e, r) => { e.chain().focus().deleteRange(r).run(); insertMathTemplate(e, '\\sqrt[#?]{#@}') } },
     { title: 'Equation', hint: '$$  ·  Ctrl+Shift+M', keywords: 'math display equation formula block', icon: '∑', run: (e, r) => e.chain().focus().deleteRange(r).insertDisplayMath().run() },
     { title: 'Numbered equation', hint: 'equation env  ·  Ctrl+Shift+E', keywords: 'math equation numbered', icon: '(1)', run: (e, r) => e.chain().focus().deleteRange(r).insertDisplayMath('', true).run() },
     { title: 'Bullet list', hint: 'itemize  ·  - ', keywords: 'itemize bullet list unordered', icon: '•', run: (e, r) => e.chain().focus().deleteRange(r).toggleBulletList().run() },
