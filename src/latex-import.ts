@@ -543,6 +543,18 @@ class Parser {
           this.pushBlock({ type: 'vspace', attrs: { cmd: name, amount: '1em' } })
           continue
         }
+        if (/^[gex]?def$/.test(name) && !inlineOnly) {
+          // \def\name#1#2{…} in the body: a definition, kept as written; its uses are kept verbatim too
+          const m = /^\s*\\([a-zA-Z@]+)([^{]*)\{/.exec(s.slice(i))
+          if (m) {
+            const close = matchClose(s, i + m[0].length - 1)
+            i = close + 1
+            macroNames.add(m[1])
+            macroArity.set(m[1], (m[2].match(/#\d/g) ?? []).length)
+            this.raw(s.slice(start, i), false)
+            continue
+          }
+        }
         if (RAW_BLOCK_CMDS.has(name) && !inlineOnly) {
           const { latex } = grabArgs(name === 'newcommand' || name === 'renewcommand' ? 2 : name === 'setcounter' || name === 'setlength' || name === 'addtocounter' || name === 'newtheorem' || name === 'definecolor' ? 3 : 2)
           noteTabularSettings(latex)
