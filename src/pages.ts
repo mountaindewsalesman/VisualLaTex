@@ -637,8 +637,19 @@ export function createPagination(opts: {
   const layout = (view: EditorView): boolean => {
     theView = view
     dispatched = false
-    layoutNow(view)
+    try {
+      layoutNow(view)
+    } finally {
+      opts.container.classList.remove('measuring')
+    }
     return dispatched
+  }
+  /** a block's top and bottom from its offset parent's padding edge, as offsetTop but not rounded */
+  const exactBox = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect()
+    const op = el.offsetParent as HTMLElement | null
+    const base = op ? op.getBoundingClientRect().top + op.clientTop : 0
+    return { top: r.top - base, bottom: r.bottom - base }
   }
   const layoutNow = (view: EditorView) => {
     if (view.isDestroyed) return
@@ -700,8 +711,9 @@ export function createPagination(opts: {
         pos: offset,
         node,
         el,
-        top: el.offsetTop,
-        bottom: el.offsetTop + el.offsetHeight,
+        // exact positions: offsetTop rounds to whole pixels, and a block whose position is near a half pixel
+        // flips between two roundings as the decorations change, so the pages never settle
+        ...exactBox(el),
         manual: node.type.name === 'pageBreak',
         keepWithNext: node.type.name === 'heading' || node.type.name === 'title',
         marginTop: parseFloat(getComputedStyle(el).marginTop) || 0,
@@ -720,7 +732,8 @@ export function createPagination(opts: {
     const glue = measureGlue(view.dom, cg)
     const textWidth = (opts.container.querySelector('.ProseMirror') as HTMLElement | null)?.clientWidth ?? 624
     const sepH = measureNotes(items.flatMap((it) => it.notes), textWidth - (g.left ?? g.margin) - (g.right ?? g.margin))
-    opts.container.classList.remove('measuring')
+    // the text stays in its natural flow (.measuring) while the pages are built: the paragraphs split at
+    // page ends are measured in it too. One switch each way: each is a layout of the whole document.
 
     const textBottom = (it: Item) => it.bottom
     const breaks: Break[] = []
@@ -985,6 +998,7 @@ export function createPagination(opts: {
       lastBottom = it.bottom + offset
     })
     meetFloats(items.length)
+    if (import.meta.env.DEV) ((window as unknown as { __pit: string[] }).__pit ??= []).push(JSON.stringify(items.map((it) => [it.pos, it.top, it.bottom, it.marginTop, it.notes.length])))
 
     /**
      * Splits a paragraph that crosses the bottom of page k (and any page after) at line starts,
@@ -992,10 +1006,8 @@ export function createPagination(opts: {
      * penBefore and penAfter: the penalties for breaking before and after the paragraph.
      */
     function splitLines(v: EditorView, it: Piece, off: number, k: number, own: number, penBefore: number, penAfter: number, lastLine = false): { shift: number; page: number } | null {
-      opts.container.classList.add('measuring')
       const lines = lineBoxes(it.el, v.dom)
       const found = lines.map((ln) => ({ ...lineStart(v, it.el, ln.clientTop), top: ln.top }))
-      opts.container.classList.remove('measuring')
       // a text box reaches the face's descent (Latin Modern's hhea: 0.29em) below the baseline
       const depth = 0.29 * (parseFloat(getComputedStyle(it.el).fontSize) || 0)
       const baseOf = (j: number, shift: number) => lines[j].bottom - depth + off + shift
@@ -1082,7 +1094,6 @@ export function createPagination(opts: {
      */
     function splitContainer(v: EditorView, it: Piece, off: number, k: number, own: number, penBefore: number, penAfter: number): { shift: number; page: number } | null {
       const kids: (Piece & { top: number; bottom: number })[] = []
-      opts.container.classList.add('measuring')
       const base = v.dom.getBoundingClientRect().top
       it.node.forEach((node, o) => {
         const pos = it.pos + 1 + o
@@ -1091,7 +1102,6 @@ export function createPagination(opts: {
         const r = el.getBoundingClientRect()
         kids.push({ pos, node, el, top: r.top - base, bottom: r.bottom - base })
       })
-      opts.container.classList.remove('measuring')
       let page = k
       let shift = 0
       /** the child moved to the top of a page: it may only be split further, not moved again */
@@ -1204,6 +1214,14 @@ export function createPagination(opts: {
           (b.skip ?? 0) === (current[i].skip ?? 0),
       ) &&
       JSON.stringify(marks) === JSON.stringify(currentMarks)
+    if (import.meta.env.DEV && !same) {
+      const w = window as unknown as { __pdiff: string[] }
+      const d: string[] = []
+      if (breaks.length !== current.length) d.push(`n ${current.length}->${breaks.length}`)
+      breaks.forEach((b, i) => { const c = current[i]; if (c && JSON.stringify(b) !== JSON.stringify(c)) d.push(JSON.stringify(c) + ' -> ' + JSON.stringify(b)) })
+      if (JSON.stringify(marks) !== JSON.stringify(currentMarks)) d.push('marks')
+      ;(w.__pdiff ??= []).push(d.slice(0, 3).join(' | '))
+    }
     if (!same || mapped) {
       current = breaks
       currentMarks = marks

@@ -2,8 +2,9 @@
 
    Layout is done by several passes, in order: line breaking (texbreak), then pagination (pages). Each
    reads the rendered document and, when its result differs from what is shown, dispatches decorations.
-   They run together here, in one animation frame and before it is painted, until none changes anything; a
-   pass's own dispatch does not schedule another frame. So the page is never painted half laid out (lines
+   They run together here, in order, in one animation frame and before it is painted; a pass's own
+   dispatch does not schedule another frame. A pass must give the same result when run again on its own
+   output (pagination measures exact, unrounded positions for that reason), or the page would never settle. So the page is never painted half laid out (lines
    broken but not yet paginated, or a paragraph moved but not yet broken).
 
    Scrolling has one owner, too. ProseMirror's scrollIntoView, the math fields' own scrolling and
@@ -68,25 +69,26 @@ function flush() {
   const view = theView
   if (!view || view.isDestroyed) return
   running = true
+  const t0 = performance.now()
+  const ran: string[] = []
   try {
     measure(() => {
-      // passes feed each other (a paragraph broken differently changes the pages; a page break can change
-      // a line's width); a few rounds settle it
-      for (let round = 0; round < 4; round++) {
-        let changed = false
-        for (const p of passes) {
-          try {
-            if (p.run(view)) changed = true
-          } catch (e) {
-            console.error(`layout pass ${p.name}`, e)
-          }
+      // each pass works from what the passes before it set (pages from the lines), so one sweep in order
+      // lays the document out; a pass depends on none after it
+      for (const p of passes) {
+        try {
+          const t = performance.now()
+          const did = p.run(view)
+          ran.push(`${p.name}${did ? '*' : ''}:${Math.round(performance.now() - t)}`)
+        } catch (e) {
+          console.error(`layout pass ${p.name}`, e)
         }
-        if (!changed) break
       }
     })
   } finally {
     running = false
   }
+  if (import.meta.env.DEV) ((window as unknown as { __layout: string[] }).__layout ??= []).push(`${Math.round(performance.now() - t0)} ${ran.join(' ')}`)
   for (const el of sizes.keys()) sizes.set(el, sizeOf(el))
   showCaret()
 }
