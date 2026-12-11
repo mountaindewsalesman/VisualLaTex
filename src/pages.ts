@@ -3,7 +3,7 @@ import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { texJustify } from './texbreak'
-import { unzoomed } from './zoom'
+import { registerPass, scheduleLayout, observeSize, layoutNow as layoutAll } from './layout'
 import { floatSpec, syncFigures } from './figure'
 import { FloatPlacer, floatParams, type Flt } from './floats'
 import { layoutDisplays } from './display'
@@ -169,7 +169,7 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): { pos:
       if (c.nodeType === 3) for (let k = 0; k < (c.textContent ?? '').length; k++) units.push({ node: c, off: k })
       else if (c instanceof HTMLElement) {
         if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap') || c.classList.contains('tex-br')) continue
-        if (c.classList.contains('tex-split') && !c.classList.contains('editing')) c.querySelectorAll<HTMLElement>(':scope > .ml-piece').forEach((p, k) => units.push({ node: c, off: 0, atom: p, piece: k }))
+        if (c.classList.contains('tex-split')) c.querySelectorAll<HTMLElement>(':scope > .ml-piece').forEach((p, k) => units.push({ node: c, off: 0, atom: p, piece: k }))
         else if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
         else walk(c)
       }
@@ -531,7 +531,9 @@ export function createPagination(opts: {
   /** running heads from the second page on (amsart's headings): the centred text of even and odd pages */
   heads?: () => { even: string; odd: string } | null
 }) {
-  let scheduled = false
+  /** the document changed since the page breaks were set: the decorations shown are mapped, perhaps wrongly */
+  let mapped = false
+  let dispatched = false
   let current: Break[] = []
   let currentMarks: FloatMark[] = []
   let pageCount = 0
@@ -631,9 +633,14 @@ export function createPagination(opts: {
     if (fontsPending) notesKey = ''
   }
 
-  const layout = (view: EditorView) => unzoomed(() => layoutNow(view))
+  /** the pagination pass: whether it changed the pages */
+  const layout = (view: EditorView): boolean => {
+    theView = view
+    dispatched = false
+    layoutNow(view)
+    return dispatched
+  }
   const layoutNow = (view: EditorView) => {
-    scheduled = false
     if (view.isDestroyed) return
     const g = opts.geometry()
     const pitch = g.height + g.gap
@@ -1197,19 +1204,15 @@ export function createPagination(opts: {
           (b.skip ?? 0) === (current[i].skip ?? 0),
       ) &&
       JSON.stringify(marks) === JSON.stringify(currentMarks)
-    if (!same) {
+    if (!same || mapped) {
       current = breaks
       currentMarks = marks
+      mapped = false
+      dispatched = true
       view.dispatch(view.state.tr.setMeta(key, { breaks, marks }).setMeta('addToHistory', false))
     }
   }
 
-  const schedule = (view: EditorView) => {
-    theView = view
-    if (scheduled) return
-    scheduled = true
-    requestAnimationFrame(() => layout(view))
-  }
 
   const plugin = new Plugin<DecorationSet>({
     key,
@@ -1260,6 +1263,8 @@ export function createPagination(opts: {
           return DecorationSet.create(state.doc, decos)
 
         }
+        // a page break mapped through an edit can land mid-line: the next pass sends fresh ones
+        if (tr.docChanged && set !== DecorationSet.empty) mapped = true
         return set.map(tr.mapping, tr.doc)
       },
     },
@@ -1269,16 +1274,16 @@ export function createPagination(opts: {
       },
     },
     view(view) {
-      const ro = new ResizeObserver(() => schedule(view))
-      ro.observe(view.dom)
-      const onLoad = () => schedule(view)
+      theView = view
+      registerPass('pages', 20, layout)
+      const unobserve = observeSize(view.dom, view)
+      const onLoad = () => scheduleLayout(view)
       view.dom.addEventListener('load', onLoad, true)
-      document.fonts?.ready.then(() => schedule(view))
-      schedule(view)
+      document.fonts?.ready.then(() => scheduleLayout(view))
+      scheduleLayout(view)
       return {
-        update: (v) => schedule(v),
         destroy: () => {
-          ro.disconnect()
+          unobserve()
           view.dom.removeEventListener('load', onLoad, true)
         },
       }
@@ -1293,7 +1298,7 @@ export function createPagination(opts: {
         current = [] // force decorations to be re-sent
         pageCount = -1
         sheetsKey = ''
-        layout(theView)
+        layoutAll(theView)
       }
     },
   }

@@ -25,6 +25,7 @@ import { codeEditor, languageFor, lowlight } from './highlight'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks } from './math'
 import { TexBreak } from './texbreak'
+import { LayoutEngine, setScroller } from './layout'
 import { AuthorCol } from './front'
 import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeometry, type Note } from './pages'
 import { Figure, insertImageFiles, insertFigureFiles, assetHooks, assetEvents } from './figure'
@@ -310,6 +311,7 @@ const editor = new Editor({
     Include,
     SlashCommands(pickImage, includeSubfile),
     AppKeys,
+    LayoutEngine,
     TexBreak,
     paginationExtension(pagination),
     SpellCheck,
@@ -547,6 +549,7 @@ const views = { pages: $('#scroller'), text: $('#text-view'), asset: $('#asset-v
 const ZOOM_KEY = 'vlx:zoom'
 const zoomSel = $<HTMLSelectElement>('#zoom')
 zoomTarget($('#pages'))
+setScroller(views.pages)
 /** the zoom at which a page and a little room around it fill the window's width */
 function fitZoom(): number {
   const sheet = document.querySelector('#sheets .sheet') as HTMLElement | null

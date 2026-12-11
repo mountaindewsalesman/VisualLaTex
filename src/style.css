@@ -244,7 +244,7 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 
 /* ----------------------------------------------------------------- pages */
 .workspace { flex: 1; display: flex; min-height: 0; position: relative; }
-#scroller { flex: 1; overflow: auto; position: relative; min-width: 0; }
+#scroller { flex: 1; overflow: auto; position: relative; min-width: 0; overflow-anchor: none; }
 #scroller[hidden], #text-view[hidden], #asset-view[hidden] { display: none; }
 #pages {
   --page-w: 816px;
@@ -252,11 +252,13 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
   --margin: 96px;
   position: relative;
   width: var(--page-w);
-  margin: 28px auto 80px;
+  margin: 28px 0 80px;
+  transform-origin: 0 0;
   font-family: var(--paper-font);
   font-size: 11pt;
   color: #000;
 }
+#zoom-box { margin: 0 auto; display: flow-root; }
 #sheets { position: absolute; inset: 0; pointer-events: none; }
 .sheet {
   position: absolute; left: 0; right: 0;
@@ -489,9 +491,10 @@ math-field::part(container) { min-height: 0; padding: 0; }
 .math-inline { display: inline-block; vertical-align: baseline; padding: 0; margin: -0.1em 0; /* like TeX, small sub/superscripts do not spread the lines */ }
 .math-inline math-field { display: inline-block; vertical-align: baseline; min-width: 0.6em; }
 /* an inline formula broken across lines (texbreak.ts): copies of its parts, the math field invisible until it is edited */
-.math-inline.tex-split:not(.editing) { display: inline; margin: 0; }
-.math-inline.tex-split:not(.editing) > math-field { position: absolute; opacity: 0; pointer-events: none; }
-.math-inline:not(.tex-split) > .ml-piece, .math-inline:not(.tex-split) > .math-br, .math-inline.editing > .ml-piece, .math-inline.editing > .math-br { display: none; }
+.math-inline.tex-split { display: inline; margin: 0; }
+/* edited in its parts: the field has the keyboard, the parts show it */
+.math-inline.tex-split > math-field { position: absolute; opacity: 0; pointer-events: none; }
+.math-inline:not(.tex-split) > .ml-piece, .math-inline:not(.tex-split) > .math-br { display: none; }
 .ml-piece { display: inline-block; vertical-align: baseline; margin: -0.1em 0; white-space: nowrap; cursor: text; }
 .ml-piece-in { display: inline-block; vertical-align: baseline; border: 0; padding: 0; background: transparent; color: inherit; font-size: 1em; outline: none; }
 .ml-piece-in::part(container) { min-height: 0; padding: 0; }
@@ -863,7 +866,8 @@ span.raw-inline.raw-latex { font: 0.85em ui-monospace, Menlo, monospace; color: 
 
 /* ----------------------------------------------------------------- print */
 @media print {
-  #pages { zoom: 1 !important; }
+  #pages { transform: none !important; }
+  #zoom-box { width: auto !important; height: auto !important; }
   .spell-error { text-decoration: none !important; }
   body { display: block; overflow: visible; background: #fff; height: auto; }
   .topbar, .toolbar, .drawer, .scrim, .modal, .toast, .slash-menu, .eq-num-toggle, .eq-grip, .figure-tools, .resize-handle, #files-panel, .ctx-menu { display: none !important; }

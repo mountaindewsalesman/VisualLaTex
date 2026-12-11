@@ -9,8 +9,8 @@ MathfieldElement.fontsDirectory = new URL('fonts/', document.baseURI).href
 MathfieldElement.soundsDirectory = null
 
 import { MATH_ALIASES, normalizeMath } from './aliases'
-import { MED_SKIP, THICK_SKIP } from './texbreak'
-import { unzoomed } from './zoom'
+import { MED_SKIP, THICK_SKIP, mathAtoms } from './texbreak'
+import { measure, requestScroll } from './layout'
 
 const MACROS: Record<string, string> = Object.fromEntries(
   Object.entries(MATH_ALIASES).map(([k, v]) => [k, v]),
@@ -130,6 +130,8 @@ function useThinRules(mf: MathfieldElement) {
 
 function configureMathfield(mf: MathfieldElement) {
   useThinRules(mf)
+  // the field shows its caret through the editor's scrolling, once the page is laid out
+  mf.onScrollIntoView = () => requestScroll()
   mf.mathVirtualKeyboardPolicy = 'manual'
   mf.smartFence = true
   mf.smartSuperscript = true
@@ -335,8 +337,9 @@ function gapOf(decorations: readonly Decoration[] | undefined): PieceGap | null 
  * An inline formula broken across lines, as TeX breaks one after a binary operator or a relation:
  * each part is a copy of the math field's rendering (its shadow tree, with MathLive's stylesheets)
  * clipped to the part's stretch of the formula, the parts separated by a line break. The math field
- * itself stays in the page, invisible and out of the flow (the line breaker measures it); it is shown
- * whole while it is edited.
+ * itself stays in the page, invisible and out of the flow (the line breaker measures it). It is also
+ * edited that way: the field has the keyboard, the parts show what it draws, caret and selection
+ * included, so editing a formula never changes how its paragraph is set.
  */
 class SplitView {
   key = ''
@@ -375,14 +378,13 @@ class SplitView {
 
   /** whether the math field's rendering has the operators the split is at */
   private valid(sp: Split) {
-    const kids = this.mf.shadowRoot?.querySelector('.ML__base')?.children
-    if (!kids) return false
+    const kids = mathAtoms(this.mf.shadowRoot?.querySelector('.ML__base'))
     return sp.cuts.every((c) => kids[c + 1]?.getAttribute('style')?.startsWith('display:inline-block;width:') && kids[c + 2])
   }
 
   /** shows the formula in the parts `key` (a JSON Split) asks for; false if its rendering is not there yet */
   show(key: string | null): boolean {
-    return unzoomed(() => this.showNow(key))
+    return measure(() => this.showNow(key))
   }
   private showNow(key: string | null): boolean {
     if (!key) {
@@ -392,11 +394,10 @@ class SplitView {
     const sp = JSON.parse(key) as Split
     const root = this.mf.shadowRoot
     const src = root?.querySelector('.ML__container')
-    if (!root || !src || !this.valid(sp)) {
-      this.clear()
-      return false
-    }
+    // not drawn yet (it draws a new value in the next frame): the parts shown stay until it is
+    if (!root || !src || !this.valid(sp)) return false
     this.clear()
+    const editing = this.mf.hasFocus()
     for (let j = 0; j < sp.parts.length; j++) {
       if (j) {
         const br = document.createElement('span')
@@ -415,9 +416,10 @@ class SplitView {
       sr.adoptedStyleSheets = root.adoptedStyleSheets
       const copy = src.cloneNode(true) as HTMLElement
       copy.style.visibility = ''
-      for (const x of copy.querySelectorAll('.ML__toggles, .ML__caret, [part=keyboard-sink]')) x.remove()
+      // the caret is drawn in the part it is in while the formula is edited
+      for (const x of copy.querySelectorAll(editing ? '.ML__toggles, [part=keyboard-sink]' : '.ML__toggles, .ML__caret, [part=keyboard-sink]')) x.remove()
       // only the part's atoms are drawn (the others keep their place), so a printed page has its text once
-      const kids = copy.querySelector('.ML__base')?.children ?? []
+      const kids = mathAtoms(copy.querySelector('.ML__base'))
       const from = j ? sp.cuts[j - 1] + 2 : 0
       const to = j < sp.cuts.length ? sp.cuts[j] : kids.length - 1
       for (let i = 0; i < kids.length; i++) if (i < from || i > to) (kids[i] as HTMLElement).style.visibility = 'hidden'
@@ -442,8 +444,8 @@ class SplitView {
     this.hosts.forEach((host, j) => {
       const sr = host.shadowRoot!
       const latex = sr.querySelector('.ML__latex')
-      const kids = sr.querySelector('.ML__base')?.children
-      if (!latex || !kids) return
+      const kids = mathAtoms(sr.querySelector('.ML__base'))
+      if (!latex || !kids.length) return
       const L = latex.getBoundingClientRect()
       const from = j ? kids[sp.cuts[j - 1] + 2].getBoundingClientRect().left - L.left : 0
       const to = j < sp.cuts.length ? kids[sp.cuts[j]].getBoundingClientRect().right - L.left : L.width
@@ -510,16 +512,20 @@ function makeMathView(display: boolean) {
     const split = display ? null : new SplitView(dom, mf)
     let wantSplit: string | null = null
     let splitRaf = 0
-    const showSplit = () => {
+    const showSplit = (attempt = 0) => {
       cancelAnimationFrame(splitRaf)
       if (!split || split.show(wantSplit)) return
       // the math field has not drawn its new value yet
-      splitRaf = requestAnimationFrame(() => split.show(wantSplit))
+      if (attempt < 10) splitRaf = requestAnimationFrame(() => showSplit(attempt + 1))
+    }
+    // edited in its parts: they are copied again when the caret or the selection moves
+    const refreshParts = () => {
+      if (split?.key) requestAnimationFrame(() => split.key && split.show(split.key))
     }
     if (split) {
       wantSplit = splitOf(decorations)
       split.setGap(gapOf(decorations))
-      if (wantSplit) requestAnimationFrame(showSplit)
+      if (wantSplit) requestAnimationFrame(() => showSplit())
       // a click on a part edits the formula, whole, with the caret where the click was
       dom.addEventListener('mousedown', (ev) => {
         const e = ev as MouseEvent
@@ -743,6 +749,7 @@ function makeMathView(display: boolean) {
       settleRaf = requestAnimationFrame(() => settleFences(mf, !mf.hasFocus()))
     })
     mf.addEventListener('focus', () => dom.classList.add('editing'))
+    if (split) for (const ev of ['selection-change', 'focus', 'blur']) mf.addEventListener(ev, refreshParts)
     mf.addEventListener('blur', () => {
       settleFences(mf, true)
       dom.classList.remove('editing')
@@ -806,12 +813,8 @@ function makeMathView(display: boolean) {
         if (mf.readOnly !== !editor.isEditable) mf.readOnly = !editor.isEditable
         if (split) {
           const want = splitOf(decos)
-          if (changed) {
-            // the parts are copies of what the math field draws, which it draws again in the next frame
-            split.clear()
-            wantSplit = want
-            if (want) requestAnimationFrame(showSplit)
-          } else if (want !== wantSplit || want !== split.key) {
+          // the parts are copies of what the math field draws: a new value is copied once it is drawn
+          if (changed || want !== wantSplit || want !== split.key) {
             wantSplit = want
             showSplit()
           } else split.measure()
