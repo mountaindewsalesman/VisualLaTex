@@ -998,7 +998,6 @@ export function createPagination(opts: {
       lastBottom = it.bottom + offset
     })
     meetFloats(items.length)
-    if (import.meta.env.DEV) ((window as unknown as { __pit: string[] }).__pit ??= []).push(JSON.stringify(items.map((it) => [it.pos, it.top, it.bottom, it.marginTop, it.notes.length])))
 
     /**
      * Splits a paragraph that crosses the bottom of page k (and any page after) at line starts,
@@ -1214,14 +1213,6 @@ export function createPagination(opts: {
           (b.skip ?? 0) === (current[i].skip ?? 0),
       ) &&
       JSON.stringify(marks) === JSON.stringify(currentMarks)
-    if (import.meta.env.DEV && !same) {
-      const w = window as unknown as { __pdiff: string[] }
-      const d: string[] = []
-      if (breaks.length !== current.length) d.push(`n ${current.length}->${breaks.length}`)
-      breaks.forEach((b, i) => { const c = current[i]; if (c && JSON.stringify(b) !== JSON.stringify(c)) d.push(JSON.stringify(c) + ' -> ' + JSON.stringify(b)) })
-      if (JSON.stringify(marks) !== JSON.stringify(currentMarks)) d.push('marks')
-      ;(w.__pdiff ??= []).push(d.slice(0, 3).join(' | '))
-    }
     if (!same || mapped) {
       current = breaks
       currentMarks = marks
