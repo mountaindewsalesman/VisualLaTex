@@ -133,10 +133,11 @@ function formulaBox(mf: Element | null): FormulaBox | null {
   const strut = lat.querySelector(':scope > .ML__strut')
   const bottom = lat.querySelector(':scope > .ML__strut--bottom')
   const body = lat.querySelector(':scope > .ML__base')
-  if (!strut || !bottom || !body) return null
-  // MathLive's struts are TeX's box: the first as high as the formula, the second down to its depth
+  if (!strut || !body) return null
+  // MathLive's struts are TeX's box: the first as high as the formula, the second down to its depth (none when
+  // the formula has no depth)
   const s = strut.getBoundingClientRect()
-  const b = bottom.getBoundingClientRect()
+  const b = bottom?.getBoundingClientRect() ?? s
   const r = body.getBoundingClientRect()
   const rows: number[] = []
   const table = body.querySelector(':scope > .ML__mtable')
@@ -150,7 +151,7 @@ function formulaBox(mf: Element | null): FormulaBox | null {
   }
   // rows moved apart by spaceRows make the box taller and deeper
   const grow = parseFloat((mf as HTMLElement).dataset.rowShift ?? '') || 0
-  return { base: s.bottom, h: s.height + grow, d: b.bottom - s.bottom + grow, left: r.left, right: r.right, fs: parseFloat(getComputedStyle(mf).fontSize) || 16, rows }
+  return { base: s.bottom, h: s.height + grow, d: Math.max(0, b.bottom - s.bottom) + grow, left: r.left, right: r.right, fs: parseFloat(getComputedStyle(mf).fontSize) || 16, rows }
 }
 
 /**

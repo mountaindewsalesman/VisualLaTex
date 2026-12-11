@@ -168,7 +168,7 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): { pos:
     for (const c of Array.from(n.childNodes)) {
       if (c.nodeType === 3) for (let k = 0; k < (c.textContent ?? '').length; k++) units.push({ node: c, off: k })
       else if (c instanceof HTMLElement) {
-        if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap') || c.classList.contains('tex-br')) continue
+        if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap') || c.classList.contains('tex-br') || c.classList.contains('tex-lsk')) continue
         if (c.classList.contains('tex-split')) c.querySelectorAll<HTMLElement>(':scope > .ml-piece').forEach((p, k) => units.push({ node: c, off: 0, atom: p, piece: k }))
         else if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
         else walk(c)
@@ -224,7 +224,7 @@ function lineBoxes(el: HTMLElement, root: HTMLElement) {
         r.selectNodeContents(c)
         all.push(...r.getClientRects())
       } else if (c instanceof HTMLElement) {
-        if (c.classList.contains('tex-br') || c.classList.contains('pgap')) continue
+        if (c.classList.contains('tex-br') || c.classList.contains('pgap') || c.classList.contains('tex-lsk')) continue
         if (c.contentEditable === 'false') all.push(...c.getClientRects())
         else walk(c)
       }

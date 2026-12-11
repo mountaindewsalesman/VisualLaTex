@@ -81,12 +81,13 @@ export function hyphenPoints(word: string): number[] {
 
 export type Item =
   /** cw: the width the browser draws the box at, when it is not TeX's */
-  /** ms: a piece of an inline formula (between the places TeX may break it) */
-  | { k: 'box'; w: number; cw?: number; ms?: MathSeg }
+  /** ms: a piece of an inline formula (between the places TeX may break it); h, d: its height and depth (px), as TeX has them */
+  | { k: 'box'; w: number; cw?: number; ms?: MathSeg; h?: number; d?: number }
   /** glue: natural width, stretch, shrink; fil = infinite stretch; pos = the space character in the document; cw: drawn width */
   | { k: 'glue'; w: number; y: number; z: number; fil?: boolean; pos?: number; adv?: number; nobreak?: boolean; carry?: boolean; cw?: number }
-  /** penalty: w = width added at a break (the hyphen); f = flagged (a discretionary); hy = only in the second pass; mb: after an operator of a formula */
-  | { k: 'pen'; w: number; p: number; f?: boolean; hy?: boolean; pos?: number; final?: boolean; mb?: MathBreak }
+  /** penalty: w = width added at a break (the hyphen); f = flagged (a discretionary); hy = only in the second pass; mb: after an operator of a formula;
+   *  next: where the line after a forced break (\\) starts */
+  | { k: 'pen'; w: number; p: number; f?: boolean; hy?: boolean; pos?: number; final?: boolean; mb?: MathBreak; next?: number }
 
 /** a piece of an inline formula: the formula's position and the px of 1mu (its glue stretches with the line the piece is on) */
 export interface MathSeg {
@@ -496,6 +497,29 @@ function tfmWidth(name: string, px: number, s: string): number | null {
   return w * px
 }
 
+/** the height and depth TeX gives a piece of text (px): the largest of its characters' in the TFM */
+function textHD(f: Font, s: string): { h: number; d: number } {
+  const name = f.tfm ?? 'cmr10'
+  const font = TFM_CHARS[name]
+  const tt = name.startsWith('cmtt') || name.startsWith('cmitt')
+  let h = 0
+  let d = 0
+  for (const ch of f.upper ? s.toUpperCase() : s) {
+    const c = ot1(ch, tt)
+    let ht = 0.6944
+    let cd = 0
+    if (c !== null && font.w[c] >= 0) {
+      ht = font.h[c]
+      cd = font.d[c]
+      // an accented letter (\accent): the accent (an acute's height) raised by what the letter has above the x-height
+      if (ch.charCodeAt(0) > 127 && ch.normalize('NFD').length > 1) ht += font.h[19] - font.h[120]
+    }
+    if (ht > h) h = ht
+    if (cd > d) d = cd
+  }
+  return { h: h * f.px, d: d * f.px }
+}
+
 /** the width TeX gives a piece of text, and what the browser draws it as */
 function textWidth(f: Font, s: string): { w: number; cw: number } {
   const t = f.upper ? s.toUpperCase() : s
@@ -609,11 +633,25 @@ export class ItemBuilder {
     const boxes = (from: number, to: number) => {
       const a = pre(from)
       const b = pre(to)
-      return { w: b.w - a.w, cw: b.cw - a.cw }
+      // the box's height and depth: its characters'
+      let h = 0
+      let d = 0
+      let acc = 0
+      for (const p of word) {
+        const x = Math.max(from, acc)
+        const y = Math.min(to, acc + p.text.length)
+        if (y > x) {
+          const m = textHD(p.font, p.text.slice(x - acc, y - acc))
+          h = Math.max(h, m.h)
+          d = Math.max(d, m.d)
+        }
+        acc += p.text.length
+      }
+      return { w: b.w - a.w, cw: b.cw - a.cw, h, d }
     }
     for (const o of [...offs, text.length]) {
       const bx = boxes(at, o)
-      items.push({ k: 'box', w: bx.w, cw: bx.cw })
+      items.push({ k: 'box', w: bx.w, cw: bx.cw, h: bx.h, d: bx.d })
       if (o < text.length) {
         const { p, o: po } = pieceAt(o)
         const type = cuts.get(o)!
@@ -677,10 +715,10 @@ export class ItemBuilder {
     this.headGap = 0
   }
 
-  /** \\ and \newline: \hfil\break */
-  hardBreak() {
+  /** \\ and \newline: \hfil\break (next: where the next line starts) */
+  hardBreak(next?: number) {
     this.interrupt()
-    this.items.push({ k: 'pen', w: 0, p: 10000 }, { k: 'glue', w: 0, y: 0, z: 0, fil: true }, { k: 'pen', w: 0, p: -10000 })
+    this.items.push({ k: 'pen', w: 0, p: 10000 }, { k: 'glue', w: 0, y: 0, z: 0, fil: true }, { k: 'pen', w: 0, p: -10000, next })
     this.sf = 1000
   }
 
@@ -748,7 +786,7 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
             cw += m.cw
           }
           b.interrupt()
-          items.push({ k: 'box', w, cw })
+          items.push({ k: 'box', w, cw, ...textHD(f, labelText) })
           b.sf = 1000
           labelText = ''
         }
@@ -758,7 +796,7 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
       return
     }
     if (child.type.name === 'hardBreak') {
-      b.hardBreak()
+      b.hardBreak(at + 1)
       return
     }
     b.interrupt()
@@ -773,7 +811,7 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
         // its top level (where a break discards the glue after it), then math-off (a zero box, so the space
         // after the formula can still break)
         for (const s of m.segs) {
-          items.push({ k: 'box', w: s.w, cw: s.cw, ms: { pos: at, mu: m.mu } })
+          items.push({ k: 'box', w: s.w, cw: s.cw, ms: { pos: at, mu: m.mu }, h: m.h, d: m.d })
           if (s.y || s.z) items.push({ k: 'glue', w: 0, y: s.y, z: s.z, nobreak: true })
           if (s.op) {
             items.push({ k: 'pen', w: 0, p: s.op.rel ? LATEX_PARAMS.relpenalty : LATEX_PARAMS.binoppenalty, mb: { pos: at, cut: s.op.cut } })
@@ -879,6 +917,12 @@ function inlineMath(d: HTMLElement, textPx: number) {
     return fix
   }
   const L = latex.getBoundingClientRect()
+  // the formula's height and depth: MathLive's struts are TeX's box, the first as high as the formula, the second
+  // down to its depth (none when it has no depth)
+  const strut = latex.querySelector(':scope > .ML__strut')?.getBoundingClientRect()
+  const bottom = latex.querySelector(':scope > .ML__strut--bottom')?.getBoundingClientRect()
+  const h = strut ? strut.height : L.height
+  const dp = strut && bottom ? Math.max(0, bottom.bottom - strut.bottom) : 0
   const kids = mathAtoms(base)
   // 1: a \medmuskip spacer, 2: a \thickmuskip one
   const kind = kids.map((c) => {
@@ -935,7 +979,7 @@ function inlineMath(d: HTMLElement, textPx: number) {
   // the math field's box beyond what it draws (its minimum width) and the margins of the formula's element
   const ds = getComputedStyle(d)
   segs[segs.length - 1].cw += mf.getBoundingClientRect().width - L.width + (parseFloat(ds.marginLeft) || 0) + (parseFloat(ds.marginRight) || 0)
-  return { segs, mu }
+  return { segs, mu, h, d: dp }
 }
 
 /**
@@ -960,20 +1004,69 @@ interface Rel {
   ws: { at: number; px: number }[]
   /** inline formulas whose glue is set: what each \\medmuskip and \\thickmuskip gains (px, <0: loses) */
   mg: { at: number; med: number; thick: number }[]
-  /** inline formulas broken across lines: the children of .ML__base they are broken after, and the glue of each part */
-  ms: { at: number; cuts: number[]; parts: { med: number; thick: number }[] }[]
+  /** inline formulas broken across lines: the children of .ML__base they are broken after, and the glue of each part
+   *  (sk: the interline glue above the line the part starts, beyond \baselineskip) */
+  ms: { at: number; cuts: number[]; parts: { med: number; thick: number; sk?: number }[] }[]
+  /** lines whose interline glue is more than \baselineskip: where the line starts and how much more (px) */
+  sk: { at: number; px: number }[]
+  /** the height and depth (px) of the first and of the last line */
+  first: { h: number; d: number }
+  last: { h: number; d: number }
+}
+
+/**
+ * The vertical list a paragraph's lines go into (TeX: The Program §679, append_to_vlist): each line is an hbox
+ * as high and deep as what is in it, and the glue between two lines is \baselineskip less the depth of the line
+ * above and the height of the line below, or \lineskip when that would be less than \lineskiplimit (LaTeX: 1pt
+ * and 0pt). B: \baselineskip, ls: \lineskip (px); prevDepth: the depth of what comes before the paragraph
+ * (TeX's \prevdepth), null when that sets its own space (a display, a table...).
+ */
+export interface Vertical {
+  B: number
+  ls: number
+  prevDepth: number | null
+}
+
+/** what the interline glue between a box of depth d and one of height h adds to \baselineskip (§679) */
+export function lineskipExtra(v: { B: number; ls: number }, d: number, h: number): number {
+  // \lineskiplimit is 0pt: \baselineskip stays while the two boxes do not overlap (a hair of rounding allowed)
+  return v.B - d - h >= -0.01 ? 0 : d + h + v.ls - v.B
 }
 
 const SAFETY = 0.25 // px left free at the end of a line so rounding never wraps the last word
 
-function decorate(items: Item[], width: number, base: number): Rel | null {
+function decorate(items: Item[], width: number, base: number, vt?: Vertical): Rel | null {
   const res = breakParagraph(items, width)
   if (!res) return null
-  const out: Rel = { br: [], ws: [], mg: [], ms: [] }
+  const out: Rel = { br: [], ws: [], mg: [], ms: [], sk: [], first: { h: 0, d: 0 }, last: { h: 0, d: 0 } }
   /** the inline formulas by position: the operators they are broken after and the glue of each part */
-  const formulas = new Map<number, { cuts: number[]; parts: { med: number; thick: number }[] }>()
-  for (const line of res.lines) {
+  const formulas = new Map<number, { cuts: number[]; parts: { med: number; thick: number; sk?: number }[] }>()
+  /** where the next line starts: a position, or a part of a formula broken there */
+  let start: { at: number } | { formula: number } | null = { at: base + 1 }
+  let prevDepth = vt ? vt.prevDepth : null
+  for (const [n, line] of res.lines.entries()) {
     const end = items[line.end]
+    // the line's box: as high and deep as the boxes in it
+    let lh = 0
+    let ld = 0
+    for (let i = line.start; i < line.end; i++) {
+      const it = items[i]
+      if (it.k !== 'box') continue
+      if ((it.h ?? 0) > lh) lh = it.h!
+      if ((it.d ?? 0) > ld) ld = it.d!
+    }
+    if (n === 0) out.first = { h: lh, d: ld }
+    out.last = { h: lh, d: ld }
+    const extra = vt && prevDepth !== null ? lineskipExtra(vt, prevDepth, lh) : 0
+    prevDepth = ld
+    if (extra > 0.001 && start) {
+      const px = Math.round(extra * 1000) / 1000
+      if ('at' in start) out.sk.push({ at: start.at - base, px })
+      else {
+        const f = formulas.get(start.formula)
+        if (f) f.parts.push({ med: 0, thick: 0, sk: px }) // the part's glue is set below
+      }
+    }
     // the glue is set against a width a hair short of \hsize (rounding must never push a word over)
     let L = end.k === 'pen' ? end.w : 0
     let Y = 0
@@ -1017,11 +1110,24 @@ function decorate(items: Item[], width: number, base: number): Rel | null {
       if (it.k !== 'box' || !it.ms) continue
       const f = formulas.get(it.ms.pos) ?? { cuts: [], parts: [] }
       formulas.set(it.ms.pos, f)
-      if (f.parts.length === f.cuts.length + 1) continue // a piece of a part we have
       const mu = it.ms.mu
-      f.parts.push({ med: Math.round((r > 0 ? r * 2 * mu : r * 4 * mu) * 1000) / 1000, thick: Math.round((r > 0 ? r * 5 * mu : 0) * 1000) / 1000 })
+      const glue = { med: Math.round((r > 0 ? r * 2 * mu : r * 4 * mu) * 1000) / 1000, thick: Math.round((r > 0 ? r * 5 * mu : 0) * 1000) / 1000 }
+      // a part already begun (by a piece earlier on the line, or by the space above its line)
+      const part = f.parts.length === f.cuts.length + 1 ? f.parts[f.parts.length - 1] : null
+      if (!part) f.parts.push(glue)
+      else if (part.sk !== undefined && part.med === 0 && part.thick === 0) Object.assign(part, glue)
     }
     if (end.k === 'pen' && end.mb) formulas.get(end.mb.pos)?.cuts.push(end.mb.cut)
+    start =
+      end.k === 'pen' && end.mb
+        ? { formula: end.mb.pos }
+        : end.k === 'glue' && end.pos !== undefined
+          ? { at: end.pos + 1 }
+          : end.k === 'pen' && end.pos !== undefined
+            ? { at: end.pos }
+            : end.k === 'pen' && end.next !== undefined
+              ? { at: end.next }
+              : null
     for (const [i, w] of set) {
       const g = items[i] as Extract<Item, { k: 'glue' }>
       if (g.pos === undefined) continue
@@ -1135,29 +1241,93 @@ const cache = new WeakMap<PMNode, { key: string; rel: Rel | null }>()
 /** counts font loads: a paragraph measured before one (its equations drawn in a fallback face) is measured again */
 let fontGeneration = 0
 
+/** the interline glue above a line beyond \\baselineskip (§679): a zero-width box in the line, as high above the
+ *  baseline as the paragraph's strut and `px` more (its own strut is the paragraph's: font and line height from --tex-pf) */
+export function lineSkip(px: number): HTMLElement {
+  const s = document.createElement('span')
+  s.className = 'tex-lsk'
+  s.style.paddingTop = `${px}px`
+  return s
+}
+
+/** \\lineskip: 1pt */
+const LINESKIP = 96 / 72.27
+
 function compute(view: EditorView): { decos: Decoration[]; sig: string } {
   const decos: Decoration[] = []
   const sig: string[] = []
+  /** TeX's \\prevdepth: the depth of the last line set (px), null after what sets its own space below */
+  let prevDepth: number | null = null
+  /** where the table being walked ends: its cells are boxes of their own, and it sets its own space */
+  let tableEnd = -1
+  const skip = (at: number, px: number) => {
+    const r = Math.round(px * 1000) / 1000
+    decos.push(Decoration.widget(at, () => lineSkip(r), { side: 0, key: `lsk${at}-${r}`, ignoreSelection: true }))
+    sig.push(`lsk${at}:${r}`)
+  }
   view.state.doc.descendants((node, pos) => {
-    if (!node.isTextblock) return true
-    if (node.type.name !== 'paragraph' || !node.childCount) return false
+    if (tableEnd >= 0 && pos >= tableEnd) {
+      prevDepth = null
+      tableEnd = -1
+    }
+    if (!node.isTextblock) {
+      // a block between two lines that is not glue (\\vspace is) sets its own space: a display, a table, a figure
+      if (node.isLeaf && node.type.name !== 'vspace') prevDepth = null
+      if (/^table/.test(node.type.name)) {
+        prevDepth = null
+        if (node.type.name === 'table') tableEnd = Math.max(tableEnd, pos + node.nodeSize)
+      }
+      return true
+    }
+    const before = prevDepth
+    prevDepth = null
     const el = view.nodeDOM(pos) as HTMLElement | null
-    if (!el || !(el instanceof HTMLElement) || !el.getClientRects().length) return false
+    if (!el || !(el instanceof HTMLElement) || !el.getClientRects().length) {
+      // not drawn (amsart's date, printed as a footnote): nothing in the vertical list
+      prevDepth = before
+      return false
+    }
     const cs = getComputedStyle(el)
+    if (node.type.name === 'heading') {
+      // a run-in head (\\paragraph) is part of the paragraph that follows it
+      if (cs.float !== 'none') {
+        prevDepth = before
+        return false
+      }
+      // a heading is a paragraph of its own, set in its size: the glue above its line is that of its \\baselineskip
+      const f = fontOf(el)
+      const hd = textHD(f, el.textContent ?? '')
+      const B = parseFloat(cs.lineHeight)
+      if (before !== null && B > 0) {
+        const x = lineskipExtra({ B, ls: LINESKIP }, before, hd.h)
+        if (x > 0.001) skip(pos + 1, x)
+      }
+      prevDepth = hd.d
+      return false
+    }
+    if (node.type.name !== 'paragraph' || !node.childCount) return false
     if (cs.textAlign !== 'justify') return false
     // the exact content width (clientWidth rounds to whole pixels)
     const width = contentWidth(cs)
-    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.textTransform}|${fontGeneration}`
+    const B = parseFloat(cs.lineHeight)
+    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.lineHeight}|${cs.textTransform}|${fontGeneration}`
     let c = cache.get(node)
     if (!c || c.key !== k) {
       const items = paragraphItems(view, node, pos, el)
       if (!items) return false // fonts loading: try again when they are
-      c = { key: k, rel: decorate(items, width, pos) }
+      c = { key: k, rel: decorate(items, width, pos, B > 0 ? { B, ls: LINESKIP, prevDepth: null } : undefined) }
       cache.set(node, c)
     }
     if (!c.rel) return false
     sig.push(`${pos}:${JSON.stringify(c.rel)}`)
-    decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'tex-par' }))
+    decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'tex-par', style: `--tex-pf:${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize}/${cs.lineHeight} ${cs.fontFamily}` }))
+    // the glue above the first line: against the last line before the paragraph
+    if (before !== null && B > 0) {
+      const x = lineskipExtra({ B, ls: LINESKIP }, before, c.rel.first.h)
+      if (x > 0.001) skip(pos + 1, x)
+    }
+    for (const s of c.rel.sk) skip(pos + s.at, s.px)
+    prevDepth = c.rel.last.d
     for (const b of c.rel.br) {
       const at = pos + b.at
       decos.push(
