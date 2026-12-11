@@ -1005,13 +1005,14 @@ interface Rel {
   /** inline formulas whose glue is set: what each \\medmuskip and \\thickmuskip gains (px, <0: loses) */
   mg: { at: number; med: number; thick: number }[]
   /** inline formulas broken across lines: the children of .ML__base they are broken after, and the glue of each part
-   *  (sk: the interline glue above the line the part starts, beyond \baselineskip) */
-  ms: { at: number; cuts: number[]; parts: { med: number; thick: number; sk?: number }[] }[]
-  /** lines whose interline glue is more than \baselineskip: where the line starts and how much more (px) */
-  sk: { at: number; px: number }[]
-  /** the height and depth (px) of the first and of the last line */
+   *  (sk, st: the space above the line the part starts, as for `sk` below) */
+  ms: { at: number; cuts: number[]; parts: { med: number; thick: number; sk?: number; st?: number }[] }[]
+  /** lines whose interline glue is more than \baselineskip: where the line starts and how much more (px); top: at the
+   *  top of a page, where the glue is dropped, how much higher than \topskip the line is (TeX sets it that far lower) */
+  sk: { at: number; px: number; top: number }[]
+  /** the height and depth (px) of the first and of the last line, and where the last starts (null: in a formula) */
   first: { h: number; d: number }
-  last: { h: number; d: number }
+  last: { h: number; d: number; at: number | null }
 }
 
 /**
@@ -1025,6 +1026,8 @@ export interface Vertical {
   B: number
   ls: number
   prevDepth: number | null
+  /** \topskip (px) */
+  topskip: number
 }
 
 /** what the interline glue between a box of depth d and one of height h adds to \baselineskip (§679) */
@@ -1038,9 +1041,9 @@ const SAFETY = 0.25 // px left free at the end of a line so rounding never wraps
 function decorate(items: Item[], width: number, base: number, vt?: Vertical): Rel | null {
   const res = breakParagraph(items, width)
   if (!res) return null
-  const out: Rel = { br: [], ws: [], mg: [], ms: [], sk: [], first: { h: 0, d: 0 }, last: { h: 0, d: 0 } }
+  const out: Rel = { br: [], ws: [], mg: [], ms: [], sk: [], first: { h: 0, d: 0 }, last: { h: 0, d: 0, at: null } }
   /** the inline formulas by position: the operators they are broken after and the glue of each part */
-  const formulas = new Map<number, { cuts: number[]; parts: { med: number; thick: number; sk?: number }[] }>()
+  const formulas = new Map<number, { cuts: number[]; parts: { med: number; thick: number; sk?: number; st?: number }[] }>()
   /** where the next line starts: a position, or a part of a formula broken there */
   let start: { at: number } | { formula: number } | null = { at: base + 1 }
   let prevDepth = vt ? vt.prevDepth : null
@@ -1056,15 +1059,17 @@ function decorate(items: Item[], width: number, base: number, vt?: Vertical): Re
       if ((it.d ?? 0) > ld) ld = it.d!
     }
     if (n === 0) out.first = { h: lh, d: ld }
-    out.last = { h: lh, d: ld }
+    out.last = { h: lh, d: ld, at: start && 'at' in start ? start.at - base : null }
     const extra = vt && prevDepth !== null ? lineskipExtra(vt, prevDepth, lh) : 0
+    const top = vt ? Math.max(0, lh - vt.topskip) : 0
     prevDepth = ld
-    if (extra > 0.001 && start) {
+    if ((extra > 0.001 || top > 0.001) && start && n > 0) {
       const px = Math.round(extra * 1000) / 1000
-      if ('at' in start) out.sk.push({ at: start.at - base, px })
+      const st = Math.round(top * 1000) / 1000
+      if ('at' in start) out.sk.push({ at: start.at - base, px, top: st })
       else {
         const f = formulas.get(start.formula)
-        if (f) f.parts.push({ med: 0, thick: 0, sk: px }) // the part's glue is set below
+        if (f) f.parts.push({ med: 0, thick: 0, sk: px, st }) // the part's glue is set below
       }
     }
     // the glue is set against a width a hair short of \hsize (rounding must never push a word over)
@@ -1243,39 +1248,77 @@ let fontGeneration = 0
 
 /** the interline glue above a line beyond \\baselineskip (§679): a zero-width box in the line, as high above the
  *  baseline as the paragraph's strut and `px` more (its own strut is the paragraph's: font and line height from --tex-pf) */
-export function lineSkip(px: number): HTMLElement {
+export function lineSkip(px: number, below = 0, top = 0): HTMLElement {
   const s = document.createElement('span')
   s.className = 'tex-lsk'
   s.style.paddingTop = `${px}px`
+  if (below) s.style.paddingBottom = `${below}px`
+  // at the top of a page (after a page's gap, pages.ts) the glue is dropped: \topskip, or the line's height if more
+  if (top) s.style.setProperty('--tex-top', `${top}px`)
   return s
 }
 
 /** \\lineskip: 1pt */
 const LINESKIP = 96 / 72.27
 
+/** the boxes of a paragraph that is not broken into lines here (a table cell): its height and depth */
+function boxHD(items: Item[]): { h: number; d: number } {
+  let h = 0
+  let d = 0
+  for (const it of items) if (it.k === 'box') {
+    h = Math.max(h, it.h ?? 0)
+    d = Math.max(d, it.d ?? 0)
+  }
+  return { h, d }
+}
+const cellCache = new WeakMap<PMNode, { key: string; hd: { h: number; d: number } | null }>()
+
 function compute(view: EditorView): { decos: Decoration[]; sig: string } {
   const decos: Decoration[] = []
   const sig: string[] = []
   /** TeX's \\prevdepth: the depth of the last line set (px), null after what sets its own space below */
   let prevDepth: number | null = null
-  /** where the table being walked ends: its cells are boxes of their own, and it sets its own space */
+  /** where the table being walked ends: its cells are boxes of their own */
   let tableEnd = -1
-  const skip = (at: number, px: number) => {
+  /** a tabular in the text just walked: the line after it is spaced from it by its first line's height */
+  let tableAbove: { pos: number; size: number } | null = null
+  const skip = (at: number, px: number, below = 0, top = 0) => {
     const r = Math.round(px * 1000) / 1000
-    decos.push(Decoration.widget(at, () => lineSkip(r), { side: 0, key: `lsk${at}-${r}`, ignoreSelection: true }))
-    sig.push(`lsk${at}:${r}`)
+    const rb = Math.round(below * 1000) / 1000
+    const rt = Math.round(top * 1000) / 1000
+    decos.push(Decoration.widget(at, () => lineSkip(r, rb, rt), { side: 0, key: `lsk${at}-${r}-${rb}-${rt}`, ignoreSelection: true }))
+    sig.push(`lsk${at}:${r}:${rb}:${rt}`)
   }
+  // \topskip: the class's size (10, 11 or 12pt)
+  const topskip = (Math.round((parseFloat(getComputedStyle(view.dom).fontSize) * 72.27) / 96) * 96) / 72.27
+  /** a style on a block, as a node decoration */
+  const styled = (pos: number, size: number, style: string, cls?: string) => {
+    decos.push(Decoration.node(pos, pos + size, cls ? { class: cls, style } : { style }))
+    sig.push(`st${pos}:${cls ?? ''}:${style}`)
+  }
+  const font = (cs: CSSStyleDeclaration) => `--tex-pf:${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize}/${cs.lineHeight} ${cs.fontFamily}`
   view.state.doc.descendants((node, pos) => {
     if (tableEnd >= 0 && pos >= tableEnd) {
       prevDepth = null
       tableEnd = -1
     }
+    // what follows a tabular: a paragraph's first line is spaced from it below (else the table's own default)
+    const after = tableAbove
+    if (after && pos >= after.pos + after.size) tableAbove = null
     if (!node.isTextblock) {
-      // a block between two lines that is not glue (\\vspace is) sets its own space: a display, a table, a figure
+      // a block between two lines that is not glue (\\vspace is) sets its own space: a display, a figure
       if (node.isLeaf && node.type.name !== 'vspace') prevDepth = null
       if (/^table/.test(node.type.name)) {
+        if (node.type.name === 'table' && tableEnd < 0) {
+          tableEnd = pos + node.nodeSize
+          // a tabular in the text is a box in a line of its own: \\lineskip below the line above it (its depth)
+          // and above the line below it (its height); the table's margins have the two (tables in style.css)
+          if (!node.attrs.float) {
+            if (prevDepth !== null) styled(pos, node.nodeSize, `--tex-prevd:${Math.round(prevDepth * 1000) / 1000}px`)
+            tableAbove = { pos, size: node.nodeSize }
+          }
+        }
         prevDepth = null
-        if (node.type.name === 'table') tableEnd = Math.max(tableEnd, pos + node.nodeSize)
       }
       return true
     }
@@ -1306,27 +1349,70 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
       return false
     }
     if (node.type.name !== 'paragraph' || !node.childCount) return false
-    if (cs.textAlign !== 'justify') return false
+    const B = parseFloat(cs.lineHeight)
+    /** a tabular's cell (\\halign): its row is as high and deep as its strut (.7 and .3 \\baselineskip, \\arraystretch
+     *  and \\extrarowheight) or as its tallest box; the formulas do not spread it themselves */
+    const cell = tableEnd >= 0 && pos < tableEnd && B > 0
+    const rowStrut = () => {
+      const st = parseFloat(cs.getPropertyValue('--stretch')) || 1
+      return { h: 0.7 * B * st + (parseFloat(cs.getPropertyValue('--extra')) || 0), d: 0.3 * B * st }
+    }
+    if (cs.textAlign !== 'justify') {
+      if (!cell) return false
+      const k = `${cs.font}|${cs.lineHeight}|${fontGeneration}`
+      let c = cellCache.get(node)
+      if (!c || c.key !== k) {
+        const items = paragraphItems(view, node, pos, el)
+        if (!items) return false
+        c = { key: k, hd: boxHD(items) }
+        cellCache.set(node, c)
+      }
+      if (!c.hd) return false
+      const S = rowStrut()
+      styled(pos, node.nodeSize, font(cs), 'tex-cell')
+      const top = Math.max(0, c.hd.h - S.h)
+      const bottom = Math.max(0, c.hd.d - S.d)
+      if (top > 0.001 || bottom > 0.001) skip(pos + 1, top, bottom)
+      return false
+    }
     // the exact content width (clientWidth rounds to whole pixels)
     const width = contentWidth(cs)
-    const B = parseFloat(cs.lineHeight)
-    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.lineHeight}|${cs.textTransform}|${fontGeneration}`
+    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.lineHeight}|${cs.textTransform}|${topskip}|${fontGeneration}`
     let c = cache.get(node)
     if (!c || c.key !== k) {
       const items = paragraphItems(view, node, pos, el)
       if (!items) return false // fonts loading: try again when they are
-      c = { key: k, rel: decorate(items, width, pos, B > 0 ? { B, ls: LINESKIP, prevDepth: null } : undefined) }
+      c = { key: k, rel: decorate(items, width, pos, B > 0 ? { B, ls: LINESKIP, prevDepth: null, topskip } : undefined) }
       cache.set(node, c)
     }
     if (!c.rel) return false
     sig.push(`${pos}:${JSON.stringify(c.rel)}`)
-    decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'tex-par', style: `--tex-pf:${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize}/${cs.lineHeight} ${cs.fontFamily}` }))
-    // the glue above the first line: against the last line before the paragraph
-    if (before !== null && B > 0) {
-      const x = lineskipExtra({ B, ls: LINESKIP }, before, c.rel.first.h)
-      if (x > 0.001) skip(pos + 1, x)
+    decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'tex-par', style: font(cs) }))
+    if (cell) {
+      // a p{} cell: a \\vtop with \\@arstrut in its first and last lines
+      const S = rowStrut()
+      const top = Math.max(0, c.rel.first.h - S.h)
+      const bottom = Math.max(0, c.rel.last.d - S.d)
+      if (c.rel.last.at === 1 || c.rel.last.at === null) {
+        if (top > 0.001 || bottom > 0.001) skip(pos + 1, top, c.rel.last.at === 1 ? bottom : 0)
+      } else {
+        if (top > 0.001) skip(pos + 1, top)
+        if (bottom > 0.001) skip(pos + c.rel.last.at, 0, bottom)
+      }
+    } else if (B > 0) {
+      // the glue above the first line: against the last line before the paragraph
+      const x = before !== null ? lineskipExtra({ B, ls: LINESKIP }, before, c.rel.first.h) : 0
+      const top = Math.max(0, c.rel.first.h - topskip)
+      if (x > 0.001 || top > 0.001) {
+        skip(pos + 1, x, 0, top)
+        // pages.ts: a page that starts with the paragraph drops the glue (and puts the line at \topskip or its height)
+        sig.push(`first${pos}`)
+        decos.push(Decoration.node(pos, pos + node.nodeSize, { 'data-tex-first': `${Math.round(x * 1000) / 1000} ${Math.round(top * 1000) / 1000}` }))
+      }
     }
-    for (const s of c.rel.sk) skip(pos + s.at, s.px)
+    if (after && !cell) styled(after.pos, after.size, `--tex-nexth:${Math.round(c.rel.first.h * 1000) / 1000}px`)
+    tableAbove = null
+    for (const s of c.rel.sk) skip(pos + s.at, s.px, 0, s.top)
     prevDepth = c.rel.last.d
     for (const b of c.rel.br) {
       const at = pos + b.at

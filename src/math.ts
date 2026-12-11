@@ -139,6 +139,8 @@ function useThinRules(mf: MathfieldElement) {
       .ML__sqrt-line:before { background: none !important; min-height: 1px !important; box-shadow: inset 0 var(--vl-rule) 0 currentColor; }
       .ML__latex .overline .overline-line:before, .ML__latex .underline .underline-line:before { border-bottom-width: 0 !important; height: 1px; box-shadow: inset 0 calc(-1 * var(--vl-rule)) 0 currentColor; }
       .ML__latex .overline .overline-line:after, .ML__latex .underline .underline-line:after { border-bottom-width: 0 !important; }
+      /* the zero-width space MathLive puts in each vertical list (a strut for its table layout) is not printed: a PDF's text has none */
+      .ML__vlist-s { visibility: hidden; }
       ${MATH_GLUE_CSS}
     `)
   }
@@ -360,7 +362,7 @@ interface Split {
   /** the children of .ML__base (top-level operators) the formula is broken after */
   cuts: number[]
   /** what each \\medmuskip and \\thickmuskip gains in each part (px); sk: the interline glue above the line the part starts, beyond \\baselineskip */
-  parts: { med: number; thick: number; sk?: number }[]
+  parts: { med: number; thick: number; sk?: number; st?: number }[]
 }
 
 function splitOf(decorations: readonly Decoration[] | undefined): string | null {
@@ -474,7 +476,7 @@ class SplitView {
       sr.append(copy)
       wrap.append(host)
       // the interline glue above the part's line, at its start (after a page's gap: TeX drops glue at a page break)
-      const sk = sp.parts[j].sk ? lineSkip(sp.parts[j].sk!) : null
+      const sk = sp.parts[j].sk || sp.parts[j].st ? lineSkip(sp.parts[j].sk ?? 0, 0, sp.parts[j].st ?? 0) : null
       if (sk) {
         this.dom.append(sk)
         this.els.push(sk)

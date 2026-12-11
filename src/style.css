@@ -373,13 +373,14 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
    rows: data-rules (\hline "h", booktabs "top" "mid"), the wrapper: data-end (rules below the last row), data-place. */
 #pages { --tpt: calc(96px / 72.27); --rw: calc(0.4 * var(--tpt)); }
 /* The tabular is a box in a line: the baseline is --a below the top of a 1lh line and --b above its bottom (Latin Modern: about
-   (lh +- 0.55em) / 2), TeX puts \lineskip (1pt) between a line and a box taller than the baselineskip, a depth of ~0.1em
-   below the line above and an ascender (0.694em) above the line below. */
+   (lh +- 0.55em) / 2), TeX puts \lineskip (1pt) between a line and a box taller than the baselineskip: the depth of the line
+   above (--tex-prevd, texbreak.ts; else ~0.15em) and the height of the line below (--tex-nexth; else an ascender, 0.694em). */
 .ProseMirror .tableWrapper { display: flex; flex-direction: column; align-items: safe center; /* \arraystretch s and \extrarowheight scale the row's strut: 0.7 s \baselineskip high (+ extra), 0.3 s deep (a negative margin when s < 1) */
   --xt: calc(0.7 * (var(--stretch, 1) - 1) * 1lh + var(--extra, 0px)); --xb: calc(0.3 * (var(--stretch, 1) - 1) * 1lh); --bl: calc(0.5lh + 0.383em); }
 .ProseMirror .tableWrapper[data-place='left'] { align-items: flex-start; }
 .ProseMirror .tableWrapper[data-place='inline'] { align-items: flex-start; padding-left: var(--parindent, 1.5em); }
-.ProseMirror .tableWrapper:not([data-float]) { padding-block: var(--tpt); margin: calc(0.15em - (1lh - var(--bl))) 0 calc(0.694em - var(--bl)); }
+.ProseMirror .tableWrapper:not([data-float]) { padding-block: var(--tpt); margin: calc(var(--tex-prevd, 0.15em) - (1lh - var(--bl))) 0 calc(var(--tex-nexth, 0.694em) - var(--bl)); }
+.ProseMirror .tableWrapper :is(td, th) { --tex-prevd: initial; --tex-nexth: initial; }
 .ProseMirror .tableWrapper[data-place="center"]:not([data-float]) { padding-block: calc(var(--centersep, 10) * var(--tpt) + var(--tpt)); }
 /* a float ends in \vskip\z@skip, so its box has no depth: \intextsep below it, then the next line sits a \baselineskip below the box (12 - 0 - height + height). */
 .ProseMirror .tableWrapper[data-float] { padding-block: calc(var(--intextsep, 12) * var(--tpt)) calc(var(--intextsep, 12) * var(--tpt)); margin: calc(0.1em - (1lh - var(--bl))) 0 calc(1lh - var(--bl)); }
@@ -498,9 +499,11 @@ math-field::part(container) { min-height: 0; padding: 0; }
 .ml-piece { display: inline-block; vertical-align: baseline; margin: -0.1em 0; white-space: nowrap; cursor: text; }
 /* In a paragraph set by texbreak.ts a formula does not spread the lines itself: TeX's interline glue does, a .tex-lsk
    box at the start of the line (as high as the paragraph's strut and the glue's excess over \baselineskip). */
-.tex-par .math-inline:not(.tex-split), .tex-par .ml-piece { margin-block: -50em; }
+.tex-par .math-inline:not(.tex-split), .tex-par .ml-piece, .tex-cell .math-inline:not(.tex-split) { margin-block: -50em; }
 .tex-lsk { display: inline-block; width: 0; vertical-align: baseline; font: var(--tex-pf, inherit); text-indent: 0; }
-.tex-lsk::before { content: '\200b'; }
+.tex-lsk::before { content: ''; display: inline-block; }
+/* at the top of a page the interline glue is dropped: the line's baseline is \topskip below the top, or its height if more */
+#pages:not(.measuring) .pgap + .tex-lsk { padding-top: var(--tex-top, 0px) !important; }
 .ml-piece-in { display: inline-block; vertical-align: baseline; border: 0; padding: 0; background: transparent; color: inherit; font-size: 1em; outline: none; }
 .ml-piece-in::part(container) { min-height: 0; padding: 0; }
 .ml-piece-in::part(content) { padding: 0; }
