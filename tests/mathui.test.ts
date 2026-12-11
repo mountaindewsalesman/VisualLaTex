@@ -14,7 +14,7 @@ describe('math colours in the export', () => {
     expect(mathColorsToXcolor(s)).toBe(s)
   })
   it('is applied by cleanMath', () => {
-    expect(cleanMath('\\frac{\\textcolor{#ff0000}{1}}{2}')).toBe('\\frac{\\textcolor[HTML]{FF0000}{1}}{2}')
+    expect(cleanMath('\\frac{\\textcolor{#ff0000}{1}}{2}')).toBe("\\frac{\\textcolor{red}{1}}{2}") // xcolor's base colours by name (texcolor.ts)
   })
 })
 

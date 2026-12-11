@@ -1,7 +1,8 @@
-import { textCaseLatex } from './textcase'
 import { vspaceLatex } from './vspace'
 import type { JSONContent } from '@tiptap/core'
-import { normalizeMath, mathColorsToXcolor } from './aliases'
+import { normalizeMath } from './aliases'
+import { inlineLatex, type InlineOptions } from './latex-inline'
+import { mathColorsToLatex } from './texcolor'
 
 export interface DocSettings {
   paper: 'letter' | 'a4'
@@ -14,28 +15,7 @@ export interface DocSettings {
 
 export const DEFAULT_SETTINGS: DocSettings = { paper: 'letter', fontSize: 11, numberSections: true, docClass: 'article' }
 
-/** LaTeX size commands and the relative size (em) the editor shows them at. */
-export const SIZES: { cmd: string; label: string; em: number }[] = [
-  { cmd: 'tiny', label: 'Tiny', em: 0.5 },
-  { cmd: 'scriptsize', label: 'Script', em: 0.7 },
-  { cmd: 'footnotesize', label: 'Footnote', em: 0.8 },
-  { cmd: 'small', label: 'Small', em: 0.9 },
-  { cmd: 'normalsize', label: 'Normal', em: 1 },
-  { cmd: 'large', label: 'large', em: 1.2 },
-  { cmd: 'Large', label: 'Large', em: 1.44 },
-  { cmd: 'LARGE', label: 'LARGE', em: 1.728 },
-  { cmd: 'huge', label: 'huge', em: 2.074 },
-  { cmd: 'Huge', label: 'Huge', em: 2.488 },
-]
-
-export function sizeCmdFromCss(css: string | null | undefined): string | null {
-  if (!css) return null
-  const v = parseFloat(css)
-  if (!isFinite(v)) return null
-  let best = SIZES[4]
-  for (const s of SIZES) if (Math.abs(s.em - v) < Math.abs(best.em - v)) best = s
-  return best.cmd === 'normalsize' ? null : best.cmd
-}
+export { SIZES, sizeCmdFromCss } from './latex-inline'
 
 const TEXT_ESCAPES: Record<string, string> = {
   '\\': '\\textbackslash{}',
@@ -62,21 +42,45 @@ export function escapeText(s: string): string {
   return s.replace(/[\\{}$&#%_^~\u00a0“”‘’—–…]/g, (c) => TEXT_ESCAPES[c])
 }
 
-/** Clean up MathLive-specific output so any LaTeX distribution accepts it. */
+/**
+ * Captions are edited as plain text that is their LaTeX source with the escapes of % & # _ taken off (what a person
+ * reads), so formulas, \cite, \emph… in a caption stay as written. These two functions are the two directions.
+ */
+export function captionText(latex: string): string {
+  return latex.replace(/\\([&%#_])/g, '$1')
+}
+
+export function captionLatex(text: string): string {
+  // formulas ($…$) as written; elsewhere the specials a person types as characters are escaped
+  return text
+    .split(/(\$[^$]*\$)/)
+    .map((part, i) => (i % 2 ? part : part.replace(/(^|[^\\])(?=[&%#_])/g, '$1\\').replace(/(^|[^\\])\^/g, '$1\\textasciicircum{}')))
+    .join('')
+}
+
+/**
+ * A formula as LaTeX: the editor keeps formulas in MathLive's dialect (they are edited there); this turns what only
+ * MathLive understands into standard LaTeX. Everything else is left as written.
+ */
 export function cleanMath(latex: string): string {
-  return mathColorsToXcolor(normalizeMath(latex))
+  return mathColorsToLatex(normalizeMath(latex).replace(/\\bgcolor\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '\\colorbox{$1}{$$$2$$}'))
+    // an empty slot: nothing (an empty optional argument goes with its brackets: \sqrt[]{x} is \sqrt{x})
+    .replace(/\[\\placeholder(\[[^\]]*\])?\{[^}]*\}\]/g, '')
+    .replace(/\{\\placeholder(\[[^\]]*\])?\{[^}]*\}\}/g, '{}')
     .replace(/\\placeholder(\[[^\]]*\])?\{[^}]*\}/g, '{}')
-    .replace(/\\differentialD/g, '\\mathrm{d}')
-    .replace(/\\capitalDifferentialD/g, '\\mathrm{D}')
-    .replace(/\\exponentialE/g, '\\mathrm{e}')
-    .replace(/\\imaginaryI/g, '\\mathrm{i}')
-    .replace(/\\imaginaryJ/g, '\\mathrm{j}')
-    .replace(/\\mathstrut/g, '')
+    .replace(/\\differentialD(?![a-zA-Z])/g, '\\mathrm{d}')
+    .replace(/\\capitalDifferentialD(?![a-zA-Z])/g, '\\mathrm{D}')
+    .replace(/\\exponentialE(?![a-zA-Z])/g, '\\mathrm{e}')
+    .replace(/\\imaginaryI(?![a-zA-Z])/g, '\\mathrm{i}')
+    .replace(/\\imaginaryJ(?![a-zA-Z])/g, '\\mathrm{j}')
     .trim()
 }
 
 interface Ctx {
   images: { name: string; src: string }[]
+  /** \\title, \\author and \\date the preamble sets: written there (see {@link toLatexDocument}), not in the body */
+  preambleFront: Set<string>
+  front: Record<string, string>
   /** folder of the main file: paths in \\includegraphics and \\input are relative to it */
   baseDir: string
 }
@@ -105,91 +109,30 @@ function uniqueImageName(ctx: Ctx, src: string, name: string): string {
   return candidate
 }
 
-function wrapMarks(text: string, marks: JSONContent['marks']): string {
-  let out = text
-  for (const m of marks ?? []) {
-    switch (m.type) {
-      case 'bold':
-        out = `\\textbf{${out}}`
-        break
-      case 'italic':
-        out = `\\textit{${out}}`
-        break
-      case 'underline':
-        out = `\\uline{${out}}`
-        break
-      case 'strike':
-        out = `\\sout{${out}}`
-        break
-      case 'code':
-        out = `\\texttt{${out}}`
-        break
-      case 'link':
-        out = `\\href{${String(m.attrs?.href ?? '').replace(/([%#\\])/g, '\\$1')}}{${out}}`
-        break
-      case 'textCase':
-        out = textCaseLatex(String(m.attrs?.case ?? 'upper'), out)
-        break
-      case 'textStyle': {
-        const color = m.attrs?.color as string | undefined
-        if (color) {
-          const hex = toHex(color)
-          if (hex) out = `\\textcolor[HTML]{${hex}}{${out}}`
-        }
-        const size = sizeCmdFromCss(m.attrs?.fontSize)
-        if (size) out = `{\\${size} ${out}}`
-        break
-      }
+/** LaTeX of an inline node other than text */
+function atomLatex(n: JSONContent, i: number, nodes: JSONContent[], ctx: Ctx): string {
+  switch (n.type) {
+    case 'mathInline':
+      return `$${cleanMath(n.attrs?.latex ?? '')}$`
+    case 'hardBreak':
+      return i === 0 ? '\\mbox{}\\\\\n' : '\\\\\n'
+    case 'footnote':
+      return `\\${n.attrs?.thanks ? 'thanks' : 'footnote'}{${String(n.attrs?.latex ?? '')}}`
+    case 'rawInline': {
+      const l = String(n.attrs?.latex ?? '')
+      if (l === '\\and') return ' \\and '
+      // a theorem head like \sol[note] glued to following letters gets a space
+      const next = nodes[i + 1]
+      return l + (/\\[a-zA-Z]+\[[^\]]*\]$/.test(l) && next?.type === 'text' && /^[a-zA-Z]/.test(next.text ?? '') ? ' ' : '')
     }
+    default:
+      return inline(n.content, ctx)
   }
-  return out
 }
 
-function toHex(color: string): string | null {
-  const c = color.trim()
-  let m = /^#([0-9a-f]{3})$/i.exec(c)
-  if (m) return m[1].split('').map((x) => x + x).join('').toUpperCase()
-  m = /^#([0-9a-f]{6})$/i.exec(c)
-  if (m) return m[1].toUpperCase()
-  m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/i.exec(c)
-  if (m) return [m[1], m[2], m[3]].map((x) => Number(x).toString(16).padStart(2, '0')).join('').toUpperCase()
-  return null
-}
-
-function inline(nodes: JSONContent[] | undefined, ctx: Ctx): string {
-  if (!nodes) return ''
-  let out = ''
-  nodes.forEach((n, i) => {
-    switch (n.type) {
-      case 'text':
-        out += wrapMarks(escapeText(n.text ?? ''), n.marks)
-        break
-      case 'mathInline':
-        out += `$${cleanMath(n.attrs?.latex ?? '')}$`
-        break
-      case 'hardBreak':
-        out += i === 0 ? '\\mbox{}\\\\\n' : '\\\\\n'
-        break
-      case 'footnote':
-        out += `\\${n.attrs?.thanks ? 'thanks' : 'footnote'}{${String(n.attrs?.latex ?? '')}}`
-        break
-      case 'rawInline': {
-        const l = String(n.attrs?.latex ?? '')
-        if (l === '\\and') {
-          out += ' \\and '
-          break
-        }
-        const next = nodes[i + 1]
-        // a bare control word glued to following letters needs a terminator
-        // a bare control word (or a theorem head like \sol[note]) glued to following letters gets a space
-        out += l + (/\\[a-zA-Z]+(\[[^\]]*\])?$/.test(l) && next?.type === 'text' && /^[a-zA-Z]/.test(next.text ?? '') ? ' ' : '')
-        break
-      }
-      default:
-        out += inline(n.content, ctx)
-    }
-  })
-  return out
+/** Inline content as LaTeX; `scope` says whether it is a whole paragraph or a TeX group of its own (inline-latex.ts). */
+function inline(nodes: JSONContent[] | undefined, ctx: Ctx, scope: InlineOptions['scope'] = 'inline', extra?: InlineOptions['extra']): string {
+  return inlineLatex(nodes, { text: escapeText, atom: (n, i, all) => atomLatex(n, i, all, ctx), scope, extra })
 }
 
 function alignEnv(align: string | null | undefined, kind: 'paragraph' | 'heading' | 'title'): string | null {
@@ -213,7 +156,7 @@ const HEADINGS = ['section', 'subsection', 'subsubsection']
 function blockBody(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
   switch (n.type) {
     case 'paragraph': {
-      const body = inline(n.content, ctx)
+      const body = inline(n.content, ctx, 'paragraph')
       return body.trim() === '' ? '\\vspace{\\baselineskip}' : body
     }
     case 'title':
@@ -222,7 +165,7 @@ function blockBody(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       const level = Math.min(3, Math.max(1, n.attrs?.level ?? 1))
       const star = settings.numberSections && !n.attrs?.star ? '' : '*'
       const cmd = n.attrs?.cmd || HEADINGS[level - 1]
-      return `\\${cmd}${star}{${inline(n.content, ctx)}}${n.attrs?.label ? `\\label{${n.attrs.label}}` : ''}`
+      return `\\${cmd}${star}{${inline(n.content, ctx, 'group')}}${n.attrs?.label ? `\\label{${n.attrs.label}}` : ''}`
     }
     default:
       return block(n, ctx, settings)
@@ -270,7 +213,7 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
           let k = 0
           while (k < nodes.length && nodes[k].marks?.some((m) => m.type === 'descLabel')) k++
           if (k) {
-            const label = inline(nodes.slice(0, k).map((x) => ({ ...x, marks: x.marks?.filter((m) => m.type !== 'descLabel') })), ctx)
+            const label = inline(nodes.slice(0, k).map((x) => ({ ...x, marks: x.marks?.filter((m) => m.type !== 'descLabel') })), ctx, 'group')
             head = `\\item[${label}] `
             kids[0] = { ...first, content: nodes.slice(k) }
           }
@@ -309,10 +252,10 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       const fps = n.attrs?.float as string | null | undefined
       if (fps !== null && fps !== undefined) {
         // a float: its placement specifier as it was written (none: the class's default)
-        return `\\begin{figure}${fps ? `[${fps}]` : ''}\n  ${placement}\n  ${graphic}${caption ? `\n  \\caption{${escapeText(caption)}}` : ''}${label}\n\\end{figure}`
+        return `\\begin{figure}${fps ? `[${fps}]` : ''}\n  ${placement}\n  ${graphic}${caption ? `\n  \\caption{${captionLatex(caption)}}` : ''}${label}\n\\end{figure}`
       }
       if (caption || label) {
-        return `\\begin{figure}[H]\n  ${placement}\n  ${graphic}${caption ? `\n  \\caption{${escapeText(caption)}}` : ''}${label}\n\\end{figure}`
+        return `\\begin{figure}[H]\n  ${placement}\n  ${graphic}${caption ? `\n  \\caption{${captionLatex(caption)}}` : ''}${label}\n\\end{figure}`
       }
       return `{${placement}\n${graphic}\\par}`
     }
@@ -351,8 +294,9 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
         let col = 1
         const clines: string[] = []
         const cells = rc.map((c, ci) => {
-          const txt = (c.content ?? []).map((p) => (p.type === 'paragraph' ? inline(p.content, ctx) : block(p, ctx, settings))).join(' ')
-          const body = c.type === 'tableHeader' && txt ? `\\textbf{${txt}}` : txt
+          // a cell is a group: a size covering all of it is a bare \\Large; a header cell's text is bold
+          const bold = c.type === 'tableHeader' ? [{ type: 'bold' }] : undefined
+          const body = (c.content ?? []).map((p) => (p.type === 'paragraph' ? inline(p.content, ctx, 'group', bold) : block(p, ctx, settings))).join(c.attrs?.pw ? '\\par ' : ' ')
           const span = spanOf(c)
           if (c.attrs?.ct) clines.push(`\\cline{${col}-${col + span - 1}}`)
           const mine = cellSpec(c, ci === rc.length - 1)
@@ -374,7 +318,7 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       const tab = `\\begin{tabular}{${spec}}\n${lines.join('\n')}${end ? `\n${end}` : ''}\n\\end{tabular}`
       const place = n.attrs?.place ?? 'center'
       if (n.attrs?.float) {
-        const cap = n.attrs?.caption != null ? `\\caption{${String(n.attrs.caption).replace(/([&%$#_])/g, '\\$1')}}` : ''
+        const cap = n.attrs?.caption != null ? `\\caption{${captionLatex(String(n.attrs.caption))}}` : ''
         const lab = n.attrs?.label ? `\n\\label{${n.attrs.label}}` : ''
         const above = n.attrs?.cappos === 'above'
         const fps = n.attrs?.fps === null || n.attrs?.fps === undefined ? '[h]' : n.attrs.fps ? `[${n.attrs.fps}]` : ''
@@ -388,20 +332,39 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
   }
 }
 
+/**
+ * Whether `n` is written in the paragraph `prev` ends (no blank line between them), as the editor lays it out: a
+ * display is part of the paragraph it follows, the text after a display or list continues it when it was written so
+ * (`cont`), and a list or quotation begun inside a paragraph (`hm`) starts without ending it.
+ */
+function continuesParagraph(prev: JSONContent, n: JSONContent): boolean {
+  if (n.type === 'paragraph') return !!n.attrs?.cont
+  if (n.type === 'mathDisplay') return prev.type === 'paragraph' && !blockEnvKind(prev) && !!prev.content?.length
+  if (n.type === 'bulletList' || n.type === 'orderedList' || n.type === 'blockquote') return !!n.attrs?.hm && prev.type === 'paragraph'
+  return false
+}
+
 function blocks(nodes: JSONContent[] | undefined, ctx: Ctx, settings: DocSettings): string {
   if (!nodes) return ''
   const out: string[] = []
   let i = 0
   while (i < nodes.length) {
     if (nodes[i].type === 'title' && nodes[i].attrs?.maketitle) {
-      // \title, \author, \date and \maketitle, as the document had them
+      // \title, \author, \date and \maketitle, as the document had them (those the preamble sets go back there)
       const t = nodes[i++]
-      const lines = [`\\title{${inline(t.content, ctx)}}`]
+      const front: [string, string][] = [['title', inline(t.content, ctx, 'group')]]
       while (i < nodes.length && nodes[i].type === 'paragraph' && (nodes[i].attrs?.role === 'author' || nodes[i].attrs?.role === 'date')) {
         const p = nodes[i++]
-        lines.push(`\\${p.attrs!.role}{${inline(p.content, ctx).replace(/\s*\u2003\u2003\s*/g, ' \\and ')}}`)
+        // the class's own \\today, shown but never written
+        if (p.attrs!.role === 'date' && t.attrs?.autodate && p.content?.length === 1 && p.content[0].attrs?.latex === '\\today') continue
+        front.push([p.attrs!.role, inline(p.content, ctx, 'group').replace(/\s*\u2003\u2003\s*/g, ' \\and ')])
       }
-      if (t.attrs?.nodate && !lines.some((l) => l.startsWith('\\date'))) lines.push('\\date{}')
+      if (t.attrs?.nodate && !front.some(([k]) => k === 'date')) front.push(['date', ''])
+      const lines: string[] = []
+      for (const [k, v] of front) {
+        if (ctx.preambleFront.has(k)) ctx.front[k] = v
+        else lines.push(`\\${k}{${v}}`)
+      }
       // amsart's abstract goes back before \maketitle, where it was written
       if (nodes[i]?.type === 'envBlock' && nodes[i].attrs?.env === 'abstract' && nodes[i].attrs?.beforeTitle) lines.push(block(nodes[i++], ctx, settings))
       lines.push('\\maketitle')
@@ -418,8 +381,8 @@ function blocks(nodes: JSONContent[] | undefined, ctx: Ctx, settings: DocSetting
       }
       out.push(`\\begin{${env}}\n${indent(group.join('\n\n'))}\n\\end{${env}}`)
     } else {
-      // a paragraph continuing after a display is written without a blank line
-      if (nodes[i].type === 'paragraph' && nodes[i].attrs?.cont && out.length) out[out.length - 1] += `\n${block(nodes[i], ctx, settings)}`
+      // what continues the paragraph before it is written without a blank line
+      if (out.length && i > 0 && continuesParagraph(nodes[i - 1], nodes[i])) out[out.length - 1] += `\n${block(nodes[i], ctx, settings)}`
       else out.push(block(nodes[i], ctx, settings))
       i++
     }
@@ -430,31 +393,121 @@ function blocks(nodes: JSONContent[] | undefined, ctx: Ctx, settings: DocSetting
 export interface LatexExport {
   tex: string
   images: { name: string; src: string }[]
+  /** \title, \author, \date for the preamble (the ones it sets already), when a preamble was given */
+  front?: Record<string, string>
 }
 
-/** Body of a document (what goes between \\begin{document} and \\end{document}). */
-export function toLatexBody(doc: JSONContent, settings: DocSettings, baseDir = ''): LatexExport {
-  const ctx: Ctx = { images: [], baseDir }
+/**
+ * Body of a document (what goes between \\begin{document} and \\end{document}). With the document's `preamble`,
+ * title, author and date it sets are returned in `front` instead of being repeated in the body.
+ */
+export function toLatexBody(doc: JSONContent, settings: DocSettings, baseDir = '', preamble?: string): LatexExport {
+  const ctx: Ctx = { images: [], baseDir, preambleFront: new Set(preamble ? frontCommands(preamble) : []), front: {} }
   // trim trailing empty paragraphs (the editor always keeps one)
   const content = [...(doc.content ?? [])]
   while (content.length && content[content.length - 1].type === 'paragraph' && !content[content.length - 1].content?.length) content.pop()
-  return { tex: blocks(content, ctx, settings), images: ctx.images }
+  return { tex: blocks(content, ctx, settings), images: ctx.images, front: ctx.front }
 }
 
 export const VLX_MARK = 'created with Visual LaTeX'
 
-const REQUIRED_PACKAGES: [string, string][] = [
-  ['amsmath', '\\usepackage{amsmath}'],
-  ['amssymb', '\\usepackage{amssymb}'],
-  ['graphicx', '\\usepackage{graphicx}'],
-  ['float', '\\usepackage{float}'],
-  ['ulem', '\\usepackage[normalem]{ulem}'],
-  ['xcolor', '\\usepackage{xcolor}'],
-  ['hyperref', '\\usepackage{hyperref}'],
-]
+/* -------------------------------------------------------------- preamble */
 
-/** packages (and set-up lines) a document body needs beyond the basics */
-const PACKAGE_RULES: [RegExp, string, string][] = [
+/** a preamble without its comments (what LaTeX reads) */
+function uncomment(src: string): string {
+  return src.replace(/(^|[^\\])%.*$/gm, '$1')
+}
+
+/** index of the brace closing the one at `start` */
+function closeBrace(s: string, start: number): number {
+  let depth = 0
+  for (let i = start; i < s.length; i++) {
+    if (s[i] === '\\') i++
+    else if (s[i] === '{') depth++
+    else if (s[i] === '}' && --depth === 0) return i
+  }
+  return -1
+}
+
+/** where `\cmd[…]{arg}` is in `src` (outside comments): the argument's braces */
+function findCommandArg(src: string, cmd: string): { open: number; close: number } | null {
+  const re = new RegExp(`\\\\${cmd}(?![a-zA-Z])\\s*(\\[[^\\]]*\\])?\\s*\\{`, 'g')
+  for (let m: RegExpExecArray | null; (m = re.exec(src)); ) {
+    const lineStart = src.lastIndexOf('\n', m.index) + 1
+    if (/(^|[^\\])%/.test(src.slice(lineStart, m.index))) continue
+    const open = m.index + m[0].length - 1
+    const close = closeBrace(src, open)
+    if (close > 0) return { open, close }
+  }
+  return null
+}
+
+function frontCommands(preamble: string): string[] {
+  return ['title', 'author', 'date'].filter((c) => findCommandArg(preamble, c))
+}
+
+/** the preamble with its \title, \author and \date set to `front` (in place, as written) */
+function applyFront(preamble: string, front: Record<string, string> | undefined): string {
+  let out = preamble
+  for (const [cmd, value] of Object.entries(front ?? {})) {
+    const at = findCommandArg(out, cmd)
+    if (at && out.slice(at.open + 1, at.close) !== value) out = out.slice(0, at.open + 1) + value + out.slice(at.close)
+  }
+  return out
+}
+
+/** packages the document class or other packages load already */
+const PROVIDES: Record<string, string[]> = {
+  amsart: ['amsmath', 'amsfonts', 'amsthm'],
+  amsbook: ['amsmath', 'amsfonts', 'amsthm'],
+  amsproc: ['amsmath', 'amsfonts', 'amsthm'],
+  beamer: ['amsmath', 'amssymb', 'amsfonts', 'xcolor', 'hyperref', 'graphicx', 'amsthm'],
+  mathtools: ['amsmath'],
+  physics: ['amsmath'],
+  amssymb: ['amsfonts'],
+  tikz: ['xcolor', 'graphicx', 'pgf'],
+  pgfplots: ['tikz', 'xcolor', 'graphicx'],
+  'tikz-cd': ['tikz', 'xcolor', 'graphicx'],
+  ntheorem: ['amsthm'],
+  todonotes: ['xcolor', 'tikz'],
+  tcolorbox: ['xcolor', 'tikz'],
+  soul: [],
+}
+
+/** the packages a preamble loads, with the ones its class and packages bring along */
+function loadedPackages(preamble: string): Set<string> {
+  const src = uncomment(preamble)
+  const loaded = new Set<string>()
+  const add = (name: string) => {
+    if (!name || loaded.has(name)) return
+    loaded.add(name)
+    for (const x of PROVIDES[name] ?? []) add(x)
+  }
+  const cls = /\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/.exec(src)
+  if (cls) add(cls[1].trim())
+  for (const m of src.matchAll(/\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g)) m[1].split(',').forEach((x) => add(x.trim()))
+  return loaded
+}
+
+const AMSMATH_ENVS = 'align|gather|multline|flalign|alignat|split|[pbBvV]?matrix|smallmatrix|cases|subequations|equation\\*'
+const AMSMATH_CMDS =
+  'text|operatorname|dfrac|tfrac|binom|dbinom|tbinom|boxed|iint|iiint|iiiint|idotsint|overset|underset|xrightarrow|xleftarrow|eqref|tag|notag|intertext|substack|genfrac|lvert|rvert|lVert|rVert|implies|impliedby|dddot|ddddot|overleftrightarrow|underleftarrow|underrightarrow|underleftrightarrow|sideset|cfrac|numberwithin|DeclareMathOperator|smash|varGamma|varDelta|varTheta|varLambda|varXi|varPi|varSigma|varUpsilon|varPhi|varPsi|varOmega'
+const AMSFONTS_CMDS = 'mathbb|mathfrak'
+const AMSSYMB_CMDS =
+  'varnothing|leqslant|geqslant|nexists|therefore|because|square|blacksquare|lesssim|gtrsim|checkmark|complement|ltimes|rtimes|triangleq|nmid|nleq|ngeq|nless|ngtr|subsetneq|supsetneq|nsubseteq|nsupseteq|Box|Diamond|lozenge|blacklozenge|measuredangle|sphericalangle|circledast|circledcirc|boxplus|boxtimes|boxminus|boxdot|upharpoonright|downharpoonright|restriction|twoheadrightarrow|twoheadleftarrow|leftrightarrows|rightleftarrows|varpropto|backsim|eqsim|approxeq|lll|ggg|mho|beth|gimel|daleth|digamma|varkappa|hslash|smallsetminus|intercal|curlyvee|curlywedge|veebar|barwedge|doteqdot|risingdotseq|fallingdotseq|thicksim|thickapprox|nsim|ncong|nparallel|nvdash|vDash|Vdash|nvDash|lneq|gneq|lnsim|gnsim|precsim|succsim|circlearrowleft|circlearrowright|curvearrowleft|curvearrowright|dashrightarrow|dashleftarrow|rightsquigarrow|leftrightsquigarrow|blacktriangle|blacktriangledown|blacktriangleleft|blacktriangleright|triangledown|vartriangle|bigstar|Bbbk|eth|ulcorner|urcorner|llcorner|lrcorner|dotplus|divideontimes|centerdot|vartriangleleft|vartriangleright|trianglelefteq|trianglerighteq|ntriangleleft|ntriangleright|leftleftarrows|rightrightarrows|Lsh|Rsh|multimap|pitchfork|shortmid|shortparallel|varsubsetneq|subseteqq|supseteqq|Subset|Supset|maltese|yen|circledR|circledS|lvertneqq|gvertneqq|leqq|geqq|eqslantless|eqslantgtr|lessgtr|gtrless|lesseqgtr|gtreqless|backepsilon|between|blacktriangleleft|nleqslant|ngeqslant|varsupsetneq|nsucc|nprec|lessdot|gtrdot|doublebarwedge|leftthreetimes|rightthreetimes|Cap|Cup|circleddash|angle|diagup|diagdown|backprime|varnothing|nLeftarrow|nRightarrow|nLeftrightarrow|nleftarrow|nrightarrow|nleftrightarrow|looparrowleft|looparrowright|leftarrowtail|rightarrowtail|upuparrows|downdownarrows|Lleftarrow|Rrightarrow'
+
+/** [what the body uses, the package, how it is loaded, packages that do instead] */
+const PACKAGE_RULES: [RegExp, string, string, string[]?][] = [
+  [new RegExp(`\\\\begin\\{(${AMSMATH_ENVS})\\}|\\\\(${AMSMATH_CMDS})(?![a-zA-Z])`), 'amsmath', '\\usepackage{amsmath}'],
+  [new RegExp(`\\\\(${AMSSYMB_CMDS})(?![a-zA-Z])`), 'amssymb', '\\usepackage{amssymb}'],
+  [new RegExp(`\\\\(${AMSFONTS_CMDS})(?![a-zA-Z])`), 'amssymb', '\\usepackage{amssymb}', ['amsfonts']],
+  [/\\(includegraphics|rotatebox|scalebox|resizebox|reflectbox)(?![a-zA-Z])/, 'graphicx', '\\usepackage{graphicx}', ['graphics']],
+  [/\\begin\{(figure|table)\*?\}\[[^\]]*H/, 'float', '\\usepackage{float}'],
+  [/\\(uline|sout|xout|uwave|uuline|dashuline|dotuline)(?![a-zA-Z])/, 'ulem', '\\usepackage[normalem]{ulem}'],
+  // color.sty knows named colours; models like HTML and expressions like red!50 are xcolor's
+  [/\\(textcolor|color|colorbox|fcolorbox|pagecolor)(?![a-zA-Z])/, 'xcolor', '\\usepackage{xcolor}', ['color']],
+  [/\\(textcolor|color|colorbox|fcolorbox|pagecolor)\s*(\[HTML\]|\{[^}]*!)/, 'xcolor', '\\usepackage{xcolor}'],
+  [/\\(href|url|hyperref|hypertarget|hyperlink|autoref|nameref|phantomsection)(?![a-zA-Z])/, 'hyperref', '\\usepackage{hyperref}'],
   [/\\(dv|pdv|abs|norm|bra|ket|braket|ketbra|expval|mel|grad|curl|divergence|laplacian|vb|va|vu|Tr|tr|Res|order|eval|comm|acomm|qq)\b/, 'physics', '\\usepackage{physics}'],
   [/\\(SI|si|num|qty|unit|ang|SIrange|numrange|qtyrange)\b/, 'siunitx', '\\usepackage{siunitx}'],
   [/\\bm\b/, 'bm', '\\usepackage{bm}'],
@@ -474,27 +527,25 @@ const PACKAGE_RULES: [RegExp, string, string][] = [
   [/\\(todo)\b/, 'todonotes', '\\usepackage{todonotes}'],
   [/\\(ce|pu)\{/, 'mhchem', '\\usepackage[version=4]{mhchem}'],
   [/\\(enquote)\b/, 'csquotes', '\\usepackage{csquotes}'],
-  [/\\begin\{(theorem|lemma|proof|definition|corollary|proposition|remark|example|claim|conjecture)\*?\}/, 'amsthm', '\\usepackage{amsthm}'],
+  [/\\begin\{(theorem|lemma|proof|definition|corollary|proposition|remark|example|claim|conjecture)\*?\}/, 'amsthm', '\\usepackage{amsthm}', ['ntheorem']],
 ]
 const THEOREM_STYLE: Record<string, string> = { definition: 'definition', example: 'definition', exercise: 'definition', problem: 'definition', remark: 'remark', note: 'remark', notation: 'remark' }
 
 /** \\usepackage and \\newtheorem lines the body needs and `preamble` lacks */
 export function neededSetup(body: string, preamble = ''): string[] {
-  const loaded = new Set<string>()
-  for (const m of preamble.matchAll(/\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{([^}]*)\}/g)) m[1].split(',').forEach((x) => loaded.add(x.trim()))
+  const loaded = loadedPackages(preamble)
   const out: string[] = []
   const imported = !!preamble.trim()
-  for (const [re, pkg, line] of PACKAGE_RULES) {
-    if (loaded.has(pkg) || !re.test(body)) continue
+  for (const [re, pkg, line, instead] of PACKAGE_RULES) {
+    if (loaded.has(pkg) || instead?.some((x) => loaded.has(x)) || !re.test(body)) continue
     // never second-guess an imported bibliography or reference set-up
     if (imported && ['natbib', 'cleveref', 'physics'].includes(pkg)) continue
-    if (pkg === 'amsthm' && loaded.has('ntheorem')) continue
-    if (pkg === 'tikz-cd' || pkg === 'pgfplots') if (!loaded.has('tikz')) loaded.add('tikz')
     out.push(line)
     loaded.add(pkg)
+    for (const x of PROVIDES[pkg] ?? []) loaded.add(x)
   }
   // theorem-like environments used but never declared
-  const declared = new Set([...preamble.matchAll(/\\(?:new|declare)theorem\*?\s*\{([^}]+)\}/g)].map((m) => m[1].trim()))
+  const declared = new Set([...uncomment(preamble).matchAll(/\\(?:new|declare)theorem\*?\s*\{([^}]+)\}/g)].map((m) => m[1].trim()))
   const used = new Set([...body.matchAll(/\\begin\{([a-zA-Z]+)\*?\}/g)].map((m) => m[1]))
   const lines: Record<string, string[]> = { plain: [], definition: [], remark: [] }
   for (const env of used) {
@@ -510,52 +561,82 @@ const THEOREM_ENVS = new Map(Object.entries({
   fact: 'Fact', observation: 'Observation', assumption: 'Assumption', axiom: 'Axiom', hypothesis: 'Hypothesis', question: 'Question',
 }))
 
-export function makePreamble(settings: DocSettings, title = '', custom?: string, body = ''): string {
-  if (custom && custom.trim()) return mergePreamble(custom, settings, body)
-  const extra = neededSetup(body)
+/** The preamble of a document made in the editor: the app's page layout, and the packages the body uses. */
+export function makePreamble(settings: DocSettings, title = '', custom?: string, body = '', front?: Record<string, string>, keepClass = false): string {
+  if (custom && custom.trim()) return mergePreamble(custom, settings, body, front, keepClass)
   const opts = [`${settings.fontSize}pt`, settings.paper === 'a4' ? 'a4paper' : 'letterpaper']
-  return [
+  const base = [
     `% ${title || 'Untitled'} — ${VLX_MARK}`,
     `\\documentclass[${opts.join(',')}]{${settings.docClass}}`,
     '\\usepackage[utf8]{inputenc}',
     '\\usepackage[T1]{fontenc}',
     '\\usepackage{lmodern}',
     '\\usepackage[margin=1in]{geometry}',
-    '\\usepackage{amsmath,amssymb}',
-    '\\usepackage{graphicx}',
-    '\\usepackage{float}',
-    '\\usepackage[normalem]{ulem}',
-    '\\usepackage{xcolor}',
     '\\usepackage{parskip}',
-    '\\usepackage{hyperref}',
-    ...extra,
-    ...(settings.numberSections ? [] : ['\\setcounter{secnumdepth}{0}']),
   ].join('\n')
+  return [base, ...neededSetup(body, base), ...(settings.numberSections ? [] : ['\\setcounter{secnumdepth}{0}'])].join('\n')
 }
 
-/** Keeps an imported preamble, updating paper/size options and adding packages the editor needs. */
-export function mergePreamble(custom: string, settings: DocSettings, body = ''): string {
-  let out = custom.replace(/\s+$/, '')
-  out = out.replace(/\\documentclass(?:\[([^\]]*)\])?\{([^}]*)\}/, (_m, opts: string | undefined, cls: string) => {
-    const keep = (opts ?? '')
-      .split(',')
-      .map((o) => o.trim())
-      .filter((o) => o && !/^\d+pt$/.test(o) && !/paper$/.test(o))
-    return `\\documentclass[${[`${settings.fontSize}pt`, settings.paper === 'a4' ? 'a4paper' : 'letterpaper', ...keep].join(',')}]{${cls}}`
+/**
+ * An imported preamble, kept as written: the class options change only where the document's settings were changed
+ * in the editor, \title, \author and \date take the editor's text in place, and packages the body uses but the
+ * preamble does not load are added at its end.
+ */
+export function mergePreamble(custom: string, settings: DocSettings, body = '', front?: Record<string, string>, keepClass = false): string {
+  let out = applyFront(custom.replace(/\s+$/, ''), front)
+  if (!keepClass) out = out.replace(/\\documentclass\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}/, (whole, opts: string | undefined, cls: string) => {
+    const list = (opts ?? '').split(',').map((o) => o.trim()).filter(Boolean)
+    let changed = false
+    // the size: the classes' default is 10pt; sizes the editor cannot show (9pt, 14pt…) are left alone
+    const sizeAt = list.findIndex((o) => /^\d+pt$/.test(o))
+    const size = sizeAt >= 0 ? parseInt(list[sizeAt]) : 10
+    if ([10, 11, 12].includes(size) && size !== settings.fontSize) {
+      if (sizeAt >= 0) list[sizeAt] = `${settings.fontSize}pt`
+      else list.unshift(`${settings.fontSize}pt`)
+      changed = true
+    }
+    // the paper: letter unless a4paper (other papers the editor cannot show are left alone)
+    const paperAt = list.findIndex((o) => /paper$/.test(o))
+    const paper = paperAt < 0 ? 'letter' : list[paperAt] === 'a4paper' ? 'a4' : list[paperAt] === 'letterpaper' ? 'letter' : null
+    if (paper && paper !== settings.paper) {
+      const p = settings.paper === 'a4' ? 'a4paper' : 'letterpaper'
+      if (paperAt >= 0) list[paperAt] = p
+      else list.push(p)
+      changed = true
+    }
+    return changed ? `\\documentclass[${list.join(',')}]{${cls}}` : whole
   })
-  const loaded = new Set<string>()
-  for (const m of out.matchAll(/\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{([^}]*)\}/g)) m[1].split(',').forEach((x) => loaded.add(x.trim()))
-  const missing = REQUIRED_PACKAGES.filter(([name]) => !loaded.has(name)).map(([, line]) => line)
-  missing.push(...neededSetup(body, out))
-  if (!settings.numberSections && !/secnumdepth/.test(out)) missing.push('\\setcounter{secnumdepth}{0}')
-  if (missing.length) out += `\n% added by Visual LaTeX\n${missing.join('\n')}`
+  const missing = neededSetup(body, out)
+  if (!keepClass && !settings.numberSections && !/secnumdepth/.test(uncomment(out))) missing.push('\\setcounter{secnumdepth}{0}')
+  if (missing.length) out += `\n${missing.join('\n')}`
   return out
 }
 
+export interface DocumentParts {
+  /** the document's title (the first line of a document made here) */
+  title?: string
+  /** the imported preamble, kept as written */
+  preamble?: string
+  /** what followed \end{document} */
+  trailer?: string
+  /** folder of the main file */
+  baseDir?: string
+  /** bodies of the other files of the project (\input), for the packages they need */
+  others?: string
+  /** a sub-file with a preamble of its own (subfiles, standalone): its class line is the main file's business */
+  sub?: boolean
+}
+
+/** A complete .tex file: preamble, body and what followed \end{document}. */
+export function toLatexDocument(doc: JSONContent, settings: DocSettings, parts: DocumentParts = {}): LatexExport {
+  const custom = parts.preamble?.trim() ? parts.preamble : undefined
+  const { tex: body, images, front } = toLatexBody(doc, settings, parts.baseDir ?? '', custom)
+  const pre = makePreamble(settings, parts.title ?? '', custom, parts.others ? `${body}\n${parts.others}` : body, front, parts.sub)
+  return { tex: `${pre}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n${parts.trailer ?? ''}`, images }
+}
+
 export function toLatex(doc: JSONContent, settings: DocSettings, title = '', customPreamble?: string): LatexExport {
-  const { tex: body, images } = toLatexBody(doc, settings)
-  const tex = `${makePreamble(settings, title, customPreamble, body)}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n`
-  return { tex, images }
+  return toLatexDocument(doc, settings, { title, preamble: customPreamble })
 }
 
 export function dataUrlToBytes(src: string): Uint8Array {

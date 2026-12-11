@@ -1,3 +1,4 @@
+import { mathColorsToLatex } from './texcolor'
 /** Friendly aliases people naturally type that are not real LaTeX commands. */
 export const MATH_ALIASES: Record<string, string> = {
   infinity: '\\infty',
@@ -35,10 +36,7 @@ export function normalizeMath(latex: string): string {
  * Named colours (`red`, `blue!50`) and colours already given with a model are left alone.
  */
 export function mathColorsToXcolor(latex: string): string {
-  return latex.replace(/\\(textcolor|color|mathcolor)\s*\{\s*#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\s*\}/g, (_, cmd, hex: string) => {
-    const six = (hex.length === 3 ? hex.replace(/./g, '$&$&') : hex).toUpperCase()
-    return `\\${cmd === 'mathcolor' ? 'textcolor' : cmd}[HTML]{${six}}`
-  })
+  return mathColorsToLatex(latex)
 }
 
 /**

@@ -1,6 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 import { strToU8, strFromU8 } from 'fflate'
-import { toLatexBody, makePreamble, dataUrlToBytes, DEFAULT_SETTINGS, VLX_MARK, type DocSettings } from './latex-export'
+import { toLatexBody, toLatexDocument, dataUrlToBytes, DEFAULT_SETTINGS, VLX_MARK, type DocSettings } from './latex-export'
 import { fromLatex, graphicsPaths } from './latex-import'
 import { setEnvNamesFromPreamble } from './envs'
 
@@ -236,17 +236,18 @@ export function texFileSource(p: Project, path: string): { tex: string; images: 
   const f = p.files[path]
   if (f?.kind === 'text') return { tex: f.text, images: [] }
   if (!f || f.kind !== 'tex') return { tex: '', images: [] }
-  const { tex: body, images } = toLatexBody(f.content, p.settings, dirname(p.main))
   if (path !== p.main) {
-    if (f.preamble) return { tex: `${f.preamble.replace(/\s+$/, '')}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n${f.trailer ?? ''}`, images }
+    // a sub-file that is a document of its own keeps its preamble; the others are bodies for \input
+    if (f.preamble) return toLatexDocument(f.content, p.settings, { preamble: f.preamble, trailer: f.trailer, baseDir: dirname(p.main), sub: true })
+    const { tex: body, images } = toLatexBody(f.content, p.settings, dirname(p.main))
     return { tex: `% ${basename(path)} — part of ${p.name}\n\n${body}\n`, images }
   }
   // packages needed by any file of the project
-  const all = Object.entries(p.files)
+  const others = Object.entries(p.files)
     .filter(([k, x]) => k !== path && x.kind === 'tex')
     .map(([, x]) => toLatexBody((x as TexFile).content, p.settings).tex)
     .join('\n')
-  return { tex: `${makePreamble(p.settings, p.name, p.preamble, `${body}\n${all}`)}\n\n\\begin{document}\n\n${body}\n\n\\end{document}\n${p.trailer ?? ''}`, images }
+  return toLatexDocument(f.content, p.settings, { title: p.name, preamble: p.preamble, trailer: p.trailer, baseDir: dirname(p.main), others })
 }
 
 /** The project as files, ready to zip (the usual LaTeX project layout). */

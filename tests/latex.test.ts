@@ -16,7 +16,7 @@ describe('export', () => {
   })
 
   it('cleans MathLive output and aliases', () => {
-    expect(cleanMath('\\infinity+\\frac{\\placeholder{}}{2}+\\differentialD x')).toBe('\\infty+\\frac{{}}{2}+\\mathrm{d} x')
+    expect(cleanMath('\\infinity+\\frac{\\placeholder{}}{2}+\\differentialD x')).toBe('\\infty+\\frac{}{2}+\\mathrm{d} x')
   })
 
   it('serializes blocks, marks and math', () => {
@@ -39,7 +39,8 @@ describe('export', () => {
     expect(b).toContain('\\begin{equation}\n  a=b\n\\end{equation}')
     expect(b).toContain('\\begin{itemize}\n  \\item one\n\\end{itemize}')
     expect(b).toContain('\\newpage')
-    expect(b).toContain('{\\Large \\textcolor[HTML]{FF0000}{big}}')
+    // a size over the whole paragraph ends it inside its group; xcolor's red by name
+    expect(b).toContain('{\\Large \\textcolor{red}{big}\\par}')
   })
 
   it('uses starred sections when numbering is off', () => {
