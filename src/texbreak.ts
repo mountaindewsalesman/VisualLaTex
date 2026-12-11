@@ -1164,7 +1164,7 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
         Decoration.widget(
           at,
           () => breakSpan(b.hy),
-          { side: -2, key: `tb${b.hy ? 'h' : ''}${at}`, ignoreSelection: true },
+          { side: -2, key: b.hy ? 'tbh' : 'tb', ignoreSelection: true },
         ),
       )
     }

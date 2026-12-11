@@ -1242,7 +1242,7 @@ export function createPagination(opts: {
             }
             if (b.gap !== undefined) {
               const { gap, fill = 0, top = 0, skip = 0 } = b
-              decos.push(Decoration.widget(b.pos, () => pageGap(gap, fill, top, skip), { side: -1, ignoreSelection: true, key: `pgap-${b.pos}-${gap}-${fill}-${top}-${skip}` }))
+              decos.push(Decoration.widget(b.pos, () => pageGap(gap, fill, top, skip), { side: -1, ignoreSelection: true, key: `pgap-${gap}-${fill}-${top}-${skip}` }))
               continue
             }
             const node = state.doc.nodeAt(b.pos)
