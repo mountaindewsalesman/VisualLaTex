@@ -12,7 +12,7 @@
  * hyphenation point) and each space's width as word-spacing. The document itself is not changed.
  */
 import { Extension } from '@tiptap/core'
-import { unzoomed } from './zoom'
+import { registerPass, scheduleLayout, observeSize, measure } from './layout'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
@@ -766,8 +766,8 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
     if (!d || !(d instanceof HTMLElement)) return
     const cs = getComputedStyle(d)
     if (child.type.name === 'mathInline') {
-      // a formula being edited is drawn whole (TeX could break it, the math field cannot)
-      const m = inlineMath(d, parseFloat(getComputedStyle(el).fontSize), !d.classList.contains('editing'))
+      // broken as TeX breaks it, also while it is edited (its parts are then edited in place)
+      const m = inlineMath(d, parseFloat(getComputedStyle(el).fontSize))
       if (m) {
         // TeX's list: the formula's pieces with their glue, \binoppenalty or \relpenalty after an operator at
         // its top level (where a break discards the glue after it), then math-off (a zero box, so the space
@@ -838,7 +838,16 @@ function cmr(pt: number) {
  * Each piece: w, TeX's width (natural glue); cw, what the browser draws it at with the glue unstretched;
  * y, z: the stretch and shrink of its glue. op: the operator ending it and the glue after that.
  */
-function inlineMath(d: HTMLElement, textPx: number, breakable: boolean) {
+/**
+ * The atoms of a formula's rendering (MathLive's .ML__base row), without the caret, which MathLive draws
+ * as an element of its own: indices into this list name the places a formula is broken at, the same
+ * whether the formula is being edited or not and wherever its caret is.
+ */
+export function mathAtoms(base: Element | null | undefined): HTMLElement[] {
+  return base ? (Array.from(base.children) as HTMLElement[]).filter((c) => !c.classList.contains('ML__caret')) : []
+}
+
+function inlineMath(d: HTMLElement, textPx: number) {
   const mf = d.querySelector('math-field')
   const latex = mf?.shadowRoot?.querySelector('.ML__latex')
   const base = latex?.querySelector('.ML__base')
@@ -870,17 +879,15 @@ function inlineMath(d: HTMLElement, textPx: number, breakable: boolean) {
     return fix
   }
   const L = latex.getBoundingClientRect()
-  const kids = Array.from(base.children)
+  const kids = mathAtoms(base)
   // 1: a \medmuskip spacer, 2: a \thickmuskip one
   const kind = kids.map((c) => {
     const st = c.getAttribute('style')
     return st === MED_SKIP ? 1 : st === THICK_SKIP ? 2 : 0
   })
   const cuts = new Set<number>()
-  if (breakable) {
-    for (let i = 1; i + 2 < kids.length; i++) {
-      if (!kind[i] && kind[i - 1] && kind[i - 1] === kind[i + 1] && !kind[i + 2] && !kids[i + 2].classList.contains('ML__caret')) cuts.add(i)
-    }
+  for (let i = 1; i + 2 < kids.length; i++) {
+    if (!kind[i] && kind[i - 1] && kind[i - 1] === kind[i + 1] && !kind[i + 2]) cuts.add(i)
   }
   type Op = { cut: number; rel: boolean; w: number; cw: number; y: number; z: number }
   const segs: { w: number; cw: number; y: number; z: number; op: Op | null }[] = []
@@ -1058,7 +1065,7 @@ const ATOMIC = 'sup, math-field, .ML__latex, img, svg, .katex'
  * returns false (leaving it alone) when a font is not loaded yet.
  */
 export function texJustify(el: HTMLElement): boolean {
-  return unzoomed(() => texJustifyNow(el))
+  return measure(() => texJustifyNow(el))
 }
 function texJustifyNow(el: HTMLElement): boolean {
   const cs = getComputedStyle(el)
@@ -1140,9 +1147,7 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
     if (cs.textAlign !== 'justify') return false
     // the exact content width (clientWidth rounds to whole pixels)
     const width = contentWidth(cs)
-    // a formula being edited is not broken
-    const editing = Array.prototype.findIndex.call(el.querySelectorAll('.math-inline'), (m: Element) => m.classList.contains('editing'))
-    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.textTransform}|${fontGeneration}|${editing}`
+    const k = `${width}|${cs.textIndent}|${cs.font}|${cs.textTransform}|${fontGeneration}`
     let c = cache.get(node)
     if (!c || c.key !== k) {
       const items = paragraphItems(view, node, pos, el)
@@ -1177,20 +1182,17 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
 export const TexBreak = Extension.create({
   name: 'texBreak',
   addProseMirrorPlugins() {
-    let scheduled = false
     let last = ''
-    const run = (view: EditorView) => {
-      scheduled = false
-      if (view.isDestroyed) return
-      const { decos, sig } = unzoomed(() => compute(view))
-      if (sig === last) return
+    /** the document changed since the breaks were set: the decorations shown are mapped, perhaps wrongly */
+    let mapped = false
+    const run = (view: EditorView): boolean => {
+      if (view.isDestroyed) return false
+      const { decos, sig } = compute(view)
+      if (sig === last && !mapped) return false
       last = sig
+      mapped = false
       view.dispatch(view.state.tr.setMeta(key, decos).setMeta('addToHistory', false))
-    }
-    const schedule = (view: EditorView) => {
-      if (scheduled) return
-      scheduled = true
-      requestAnimationFrame(() => run(view))
+      return true
     }
     return [
       new Plugin<DecorationSet>({
@@ -1200,6 +1202,9 @@ export const TexBreak = Extension.create({
           apply(tr, set, _o, state) {
             const meta = tr.getMeta(key) as Decoration[] | undefined
             if (meta) return DecorationSet.create(state.doc, meta)
+            // a break mapped through an edit can land anywhere in the new text (Enter carries the breaks
+            // of the paragraph's end into the new paragraph): the next pass sends fresh ones
+            if (tr.docChanged && set !== DecorationSet.empty) mapped = true
             return set.map(tr.mapping, tr.doc)
           },
         },
@@ -1210,31 +1215,22 @@ export const TexBreak = Extension.create({
           // a new plugin view (the editor reconfigured, e.g. bound to a shared document) starts from empty
           // decorations: lay out again even if the paragraphs are unchanged
           last = ''
+          registerPass('texbreak', 10, run)
           const again = () => {
             fontCache.clear()
             fontGeneration++
             last = ''
-            schedule(view)
+            scheduleLayout(view)
           }
           document.fonts?.addEventListener('loadingdone', again)
           fontsLoaded = again
-          const ro = new ResizeObserver(() => schedule(view))
-          ro.observe(view.dom)
-          // an inline formula is broken across lines except while it is edited
-          const refocus = (e: Event) => {
-            if ((e.target as Element | null)?.closest?.('.math-inline')) schedule(view)
-          }
-          view.dom.addEventListener('focusin', refocus)
-          view.dom.addEventListener('focusout', refocus)
-          schedule(view)
+          const unobserve = observeSize(view.dom, view)
+          scheduleLayout(view)
           return {
-            update: (v) => schedule(v),
             destroy: () => {
               document.fonts?.removeEventListener('loadingdone', again)
               if (fontsLoaded === again) fontsLoaded = null
-              ro.disconnect()
-              view.dom.removeEventListener('focusin', refocus)
-              view.dom.removeEventListener('focusout', refocus)
+              unobserve()
             },
           }
         },

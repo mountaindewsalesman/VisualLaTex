@@ -101,7 +101,7 @@ export function colorToLatex(color: string | null | undefined): string | null {
 }
 
 /** colour commands as MathLive and LaTeX write them: the command, its [model] and its colour (two for \fcolorbox) */
-const MATH_COLOR_CMD = /\\(textcolor|color|colorbox|fcolorbox)(?![a-zA-Z])\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}(?:\s*\{([^{}]*)\})?/g
+const MATH_COLOR_CMD = /\\(textcolor|mathcolor|color|colorbox|fcolorbox)(?![a-zA-Z])\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}(?:\s*\{([^{}]*)\})?/g
 
 /** LaTeX colour commands in a formula as MathLive reads them (`\textcolor{#1A73E8}`) */
 export function mathColorsToEditor(latex: string): string {
@@ -132,6 +132,7 @@ export function mathColorsToLatex(latex: string): string {
       return all
     }
     const tail = !two && spec2 !== undefined ? `{${spec2}}` : ''
-    return `\\${cmd}${out.join('')}${tail}`
+    // MathLive's \\mathcolor is xcolor's \\textcolor
+    return `\\${cmd === 'mathcolor' ? 'textcolor' : cmd}${out.join('')}${tail}`
   })
 }

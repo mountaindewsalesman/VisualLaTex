@@ -23,8 +23,10 @@ import { setEnvNamesFromPreamble } from './envs'
 import { SpellCheck, spellEnabled, setSpellEnabled, setDocumentDictionary } from './spell'
 import { codeEditor, languageFor, lowlight } from './highlight'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
-import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks } from './math'
+import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks, insertMathTemplate, ROOT_TEMPLATES } from './math'
+import { showMenu } from './menu'
 import { TexBreak } from './texbreak'
+import { LayoutEngine, setScroller } from './layout'
 import { AuthorCol } from './front'
 import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeometry, type Note } from './pages'
 import { Figure, insertImageFiles, insertFigureFiles, assetHooks, assetEvents } from './figure'
@@ -312,6 +314,7 @@ const editor = new Editor({
     Include,
     SlashCommands(pickImage, includeSubfile),
     AppKeys,
+    LayoutEngine,
     TexBreak,
     paginationExtension(pagination),
     SpellCheck,
@@ -549,6 +552,7 @@ const views = { pages: $('#scroller'), text: $('#text-view'), asset: $('#asset-v
 const ZOOM_KEY = 'vlx:zoom'
 const zoomSel = $<HTMLSelectElement>('#zoom')
 zoomTarget($('#pages'))
+setScroller(views.pages)
 /** the zoom at which a page and a little room around it fill the window's width */
 function fitZoom(): number {
   const sheet = document.querySelector('#sheets .sheet') as HTMLElement | null
@@ -1098,6 +1102,7 @@ const commands: Record<string, () => void> = {
   quote: () => editor.chain().focus().toggleBlockquote().run(),
   'math-inline': () => editor.chain().focus().insertInlineMath().run(),
   'math-display': () => editor.chain().focus().insertDisplayMath().run(),
+  'math-root': () => showMenu($('[data-cmd="math-root"]'), ROOT_TEMPLATES.map((r) => ({ label: `${r.label}   ${r.hint}`, action: () => insertMathTemplate(editor, r.latex) }))),
   image: pickImage,
   table: () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
   hr: () => editor.chain().focus().setHorizontalRule().run(),
