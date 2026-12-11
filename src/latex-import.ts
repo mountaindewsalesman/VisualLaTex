@@ -1,6 +1,10 @@
 import { parseTheorems } from './envs'
 import type { JSONContent } from '@tiptap/core'
-import { SIZES, type DocSettings } from './latex-export'
+import { SIZES, captionText, type DocSettings } from './latex-export'
+import { colorFromLatex, mathColorsToEditor } from './texcolor'
+
+/** a formula as the editor keeps it (MathLive's dialect) */
+const mathTex = (latex: string) => mathColorsToEditor(latex)
 
 /**
  * Best-effort LaTeX -> document converter. It understands the constructs the
@@ -68,7 +72,7 @@ const TRANSPARENT_ENVS = new Set(['minipage', 'multicols', 'multicols*', 'spacin
 /** block commands kept verbatim where they appear */
 const RAW_BLOCK_CMDS = new Set(['tableofcontents', 'listoffigures', 'listoftables', 'printbibliography', 'bibliography', 'bibliographystyle', 'appendix', 'printindex', 'printglossaries', 'printglossary', 'frontmatter', 'mainmatter', 'backmatter', 'addbibresource', 'newtheorem', 'theoremstyle', 'pagenumbering', 'setcounter', 'addtocounter', 'pagestyle', 'thispagestyle', 'newgeometry', 'restoregeometry', 'twocolumn', 'onecolumn', 'renewcommand', 'newcommand', 'DeclareMathOperator', 'numberwithin', 'counterwithin', 'setlength', 'addtolength', 'hypersetup', 'captionsetup', 'includeonly', 'nocite', 'makeindex', 'makeglossaries', 'lstset', 'definecolor', 'linespread', 'onehalfspacing', 'doublespacing', 'singlespacing'])
 /** inline commands kept verbatim (and rendered by the rawInline node) */
-const RAW_INLINE_CMDS = new Set(['ref', 'eqref', 'autoref', 'cref', 'Cref', 'nameref', 'pageref', 'vref', 'cpageref', 'cite', 'citep', 'citet', 'parencite', 'textcite', 'autocite', 'footcite', 'citeauthor', 'citeyear', 'nocite', 'Cite', 'SI', 'si', 'num', 'qty', 'unit', 'ang', 'hl', 'highlight', 'todo', 'gls', 'glspl', 'Gls', 'acrshort', 'acrlong', 'acrfull', 'ac', 'acp', 'index', 'footnotemark', 'footnotetext', 'textsuperscript', 'textsubscript', 'mbox', 'makebox', 'fbox', 'framebox', 'colorbox', 'fcolorbox', 'raisebox', 'phantom', 'hphantom', 'vphantom', 'ensuremath', 'enquote', 'foreignlanguage', 'verb', 'lstinline', 'mintinline', 'cancel', 'hyperref', 'hypertarget', 'hyperlink', 'marginpar', 'sout', 'xout', 'uline', 'uuline', 'uwave', 'dashuline', 'dotuline', 'circled', 'textcircled', 'qrcode', 'faIcon', 'icon', 'today', 'thepage', 'pageref', 'chemfig', 'ce', 'pu'])
+const RAW_INLINE_CMDS = new Set(['ref', 'eqref', 'autoref', 'cref', 'Cref', 'nameref', 'pageref', 'vref', 'cpageref', 'cite', 'citep', 'citet', 'parencite', 'textcite', 'autocite', 'footcite', 'citeauthor', 'citeyear', 'nocite', 'Cite', 'SI', 'si', 'num', 'qty', 'unit', 'ang', 'hl', 'highlight', 'todo', 'gls', 'glspl', 'Gls', 'acrshort', 'acrlong', 'acrfull', 'ac', 'acp', 'index', 'footnotemark', 'footnotetext', 'textsuperscript', 'textsubscript', 'mbox', 'makebox', 'fbox', 'framebox', 'colorbox', 'fcolorbox', 'raisebox', 'phantom', 'hphantom', 'vphantom', 'ensuremath', 'enquote', 'foreignlanguage', 'verb', 'lstinline', 'mintinline', 'cancel', 'hyperref', 'hypertarget', 'hyperlink', 'marginpar', 'xout', 'uuline', 'uwave', 'dashuline', 'dotuline', 'circled', 'textcircled', 'qrcode', 'faIcon', 'icon', 'today', 'thepage', 'pageref', 'chemfig', 'ce', 'pu'])
 
 const IGNORE_WITH_ARG = new Set(['label', 'vspace', 'vspace*', 'hspace', 'hspace*', 'pagestyle', 'thispagestyle', 'setcounter', 'addtocounter', 'bibliographystyle', 'bibliography', 'usepackage', 'documentclass', 'setlength', 'addcontentsline', 'newcommand', 'renewcommand', 'geometry', 'hypersetup', 'graphicspath', 'linespread', 'setstretch', 'fontsize', 'definecolor'])
 const IGNORE = new Set(['noindent', 'indent', 'centering', 'raggedright', 'raggedleft', 'medskip', 'bigskip', 'smallskip', 'maketitle', 'tableofcontents', 'listoffigures', 'listoftables', 'normalfont', 'rmfamily', 'sffamily', 'ttfamily', 'upshape', 'mdseries', 'selectfont', 'hfill', 'vfill', 'protect', 'relax', 'null', 'appendix', 'frontmatter', 'mainmatter', 'backmatter', 'hline', 'toprule', 'midrule', 'bottomrule', 'nolinebreak', 'linebreak', 'sloppy', 'clearpage', 'cleardoublepage', 'FloatBarrier', 'onehalfspacing', 'doublespacing', 'singlespacing'])
@@ -287,8 +291,14 @@ class Parser {
     this.cont = b.type === 'mathDisplay'
   }
 
-  raw(latex: string, inlineOnly: boolean) {
-    if (inlineOnly) this.inlineBuf.push({ type: 'rawInline', attrs: { latex } })
+  /** an inline node other than text, with the marks of the text around it (a coloured formula, a bold \\cite…) */
+  atom(n: JSONContent, st: Style) {
+    const marks = stylesToMarks(st)
+    this.inlineBuf.push(marks ? { ...n, marks } : n)
+  }
+
+  raw(latex: string, inlineOnly: boolean, st: Style = {}) {
+    if (inlineOnly) this.atom({ type: 'rawInline', attrs: { latex } }, st)
     else this.pushBlock({ type: 'rawBlock', attrs: { latex } })
   }
 
@@ -308,7 +318,10 @@ class Parser {
     if (!t) return
     const marks = stylesToMarks(st)
     const last = this.inlineBuf[this.inlineBuf.length - 1]
-    if (last && last.type === 'text' && JSON.stringify(last.marks) === JSON.stringify(marks)) last.text += t
+    if (last && last.type === 'text' && JSON.stringify(last.marks) === JSON.stringify(marks)) {
+      // TeX reads a run of spaces (a line end and the next line's indentation) as one
+      last.text += /[ \t]$/.test(last.text!) ? t.replace(/^[ \t]+/, '') : t
+    }
     else this.inlineBuf.push({ type: 'text', text: t, ...(marks ? { marks } : {}) })
   }
 
@@ -408,12 +421,12 @@ class Parser {
           const end = s.indexOf('$$', i + 2)
           const tex = s.slice(i + 2, end < 0 ? s.length : end).trim()
           i = end < 0 ? s.length : end + 2
-          if (inlineOnly) this.inlineBuf.push({ type: 'mathInline', attrs: { latex: tex } })
-          else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex } })
+          if (inlineOnly) this.atom({ type: 'mathInline', attrs: { latex: mathTex(tex) } }, st)
+          else this.pushBlock({ type: 'mathDisplay', attrs: { latex: mathTex(tex) } })
         } else {
           let j = i + 1
           while (j < s.length && s[j] !== '$') j += s[j] === '\\' ? 2 : 1
-          this.inlineBuf.push({ type: 'mathInline', attrs: { latex: s.slice(i + 1, j).trim() } })
+          this.atom({ type: 'mathInline', attrs: { latex: mathTex(s.slice(i + 1, j).trim()) } }, st)
           i = j + 1
         }
         continue
@@ -518,7 +531,7 @@ class Parser {
         const midParagraph = () => this.inlineBuf.some((n) => n.type !== 'text' || n.text!.trim())
         if ((name === 'vspace' || name === 'vspace*' || name === 'addvspace') && (inlineOnly || midParagraph())) {
           // inside a paragraph LaTeX adds the space after the current line; keep it in the text
-          this.inlineBuf.push({ type: 'rawInline', attrs: { latex: grabArgs(1).latex } })
+          this.atom({ type: 'rawInline', attrs: { latex: grabArgs(1).latex } }, st)
           continue
         }
         if (name === 'vspace' || name === 'vspace*' || name === 'addvspace') {
@@ -560,12 +573,12 @@ class Parser {
             if (d && d !== '{') {
               const e2 = s.indexOf(d, i + 1)
               i = e2 < 0 ? s.length : e2 + 1
-              this.inlineBuf.push({ type: 'rawInline', attrs: { latex: s.slice(start, i) } })
+              this.atom({ type: 'rawInline', attrs: { latex: s.slice(start, i) } }, st)
               continue
             }
           }
           const { latex, args } = grabArgs(name === 'SI' || name === 'qty' || name === 'colorbox' || name === 'hyperref' || name === 'href' || name === 'raisebox' ? 2 : name === 'fcolorbox' ? 3 : macroArity.get(name) ?? 1)
-          this.inlineBuf.push({ type: 'rawInline', attrs: { latex } })
+          this.atom({ type: 'rawInline', attrs: { latex } }, st)
           if (!args && swallowed) this.text(' ', st)
           continue
         }
@@ -590,13 +603,13 @@ class Parser {
           const end = s.indexOf('\\]', i)
           const tex = s.slice(i, end < 0 ? s.length : end).trim()
           i = end < 0 ? s.length : end + 2
-          if (inlineOnly) this.inlineBuf.push({ type: 'mathInline', attrs: { latex: tex } })
-          else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex } })
+          if (inlineOnly) this.atom({ type: 'mathInline', attrs: { latex: mathTex(tex) } }, st)
+          else this.pushBlock({ type: 'mathDisplay', attrs: { latex: mathTex(tex) } })
           continue
         }
         if (name === '(') {
           const end = s.indexOf('\\)', i)
-          this.inlineBuf.push({ type: 'mathInline', attrs: { latex: s.slice(i, end < 0 ? s.length : end).trim() } })
+          this.atom({ type: 'mathInline', attrs: { latex: mathTex(s.slice(i, end < 0 ? s.length : end).trim()) } }, st)
           i = end < 0 ? s.length : end + 2
           continue
         }
@@ -626,7 +639,8 @@ class Parser {
         if (name === 'maketitle' && !inlineOnly) {
           // \maketitle stays \maketitle on export: the title, author and date blocks are marked as its parts
           const noDate = this.meta.date !== undefined && this.meta.date.trim() === ''
-          this.pushBlock({ type: 'title', attrs: { maketitle: true, ...(noDate ? { nodate: true } : {}) }, content: this.inlineTrim(this.meta.title ?? '', {}) })
+          const autoDate = this.meta.date === undefined && !amsDate
+          this.pushBlock({ type: 'title', attrs: { maketitle: true, ...(noDate ? { nodate: true } : {}), ...(autoDate ? { autodate: true } : {}) }, content: this.inlineTrim(this.meta.title ?? '', {}) })
           if (this.meta.author)
             this.pushBlock({ type: 'paragraph', attrs: { textAlign: 'center', role: 'author' }, content: this.authorColumns(this.meta.author) })
           if (this.meta.date !== undefined && this.meta.date.trim() !== '')
@@ -763,8 +777,15 @@ class Parser {
             continue
           case 'textcolor': {
             const model = readOpt()
-            const col = readArg().trim()
-            style({ color: model === 'HTML' ? `#${col}` : col })
+            const col = colorFromLatex(model, readArg())
+            style(col ? { color: col } : {})
+            continue
+          }
+          case 'color': {
+            // the declaration: the rest of the group is in the colour
+            const model = readOpt()
+            const col = colorFromLatex(model, readArg())
+            if (col) st = { ...st, color: col }
             continue
           }
           case 'href': {
@@ -780,7 +801,7 @@ class Parser {
           case 'footnote':
           case 'thanks': {
             readOpt()
-            this.inlineBuf.push({ type: 'footnote', attrs: { latex: readArg().trim(), ...(name === 'thanks' ? { thanks: true } : {}) } })
+            this.atom({ type: 'footnote', attrs: { latex: readArg().trim(), ...(name === 'thanks' ? { thanks: true } : {}) } }, st)
             continue
           }
           case 'bfseries':
@@ -846,12 +867,13 @@ class Parser {
       else if (base === 'multline') tex = `\\begin{gathered}${tex}\\end{gathered}`
       // the amsmath alignments are set by TeX's rules for display alignments (display.ts): keep which one it was
       const multi = ['align', 'gather', 'multline', 'flalign', 'alignat', 'eqnarray'].includes(base) ? { env: base } : {}
-      if (inlineOnly) this.inlineBuf.push({ type: 'mathInline', attrs: { latex: tex } })
+      tex = mathTex(tex)
+      if (inlineOnly) this.atom({ type: 'mathInline', attrs: { latex: tex } }, st)
       else this.pushBlock({ type: 'mathDisplay', attrs: { latex: tex, numbered: !env.endsWith('*') && base !== 'displaymath', ...(label ? { label } : {}), ...multi } })
       return
     }
     if (RAW_ENVS.has(env) || RAW_ENVS.has(base)) {
-      this.raw(raw || `\\begin{${env}}${body}\\end{${env}}`, inlineOnly)
+      this.raw(raw || `\\begin{${env}}${body}\\end{${env}}`, inlineOnly, st)
       return
     }
     if (inlineOnly) {
@@ -948,7 +970,7 @@ class Parser {
           const blocks = this.subBlocks(inner, st, centered ? 'center' : 'left')
           const tbl = blocks.find((x) => x.type === 'table')
           if (tbl) {
-            tbl.attrs = { ...tbl.attrs, float: true, fps: /^\s*\[([^\]]*)\]/.exec(body)?.[1].trim() ?? '', ...(tCap !== null ? { caption: tCap.replace(/\\([&%$#_{}])/g, '$1'), cappos: capPos } : {}), ...(tLabel ? { label: tLabel } : {}) }
+            tbl.attrs = { ...tbl.attrs, float: true, fps: /^\s*\[([^\]]*)\]/.exec(body)?.[1].trim() ?? '', ...(tCap !== null ? { caption: captionText(tCap), cappos: capPos } : {}), ...(tLabel ? { label: tLabel } : {}) }
             this.flush()
             this.blocks.push(tbl)
             return
@@ -967,7 +989,7 @@ class Parser {
           caption = body.slice(start + 1, matchClose(body, start)).replace(/\\label\{[^}]*\}/g, '').trim()
         }
         const fig = blocks.find((b) => b.type === 'figure')
-        if (fig && caption) fig.attrs = { ...fig.attrs, caption: caption.replace(/\\([&%$#_{}])/g, '$1') }
+        if (fig && caption) fig.attrs = { ...fig.attrs, caption: captionText(caption) }
         if (fig && figLabel) fig.attrs = { ...fig.attrs, label: figLabel }
         // the placement specifier ('' when none: the class's default, tbp)
         if (fig && base === 'figure') fig.attrs = { ...fig.attrs, float: /^\s*\[([^\]]*)\]/.exec(body)?.[1].trim() ?? '' }
@@ -1056,7 +1078,10 @@ class Parser {
       default: {
         this.flush()
         if (TRANSPARENT_ENVS.has(env) || TRANSPARENT_ENVS.has(base)) {
-          this.blocks.push(...this.subBlocks(body.replace(/^\s*(\[[^\]]*\])?(\{[^{}]*\})?/, ''), st))
+          // \begin{Large}…\end{Large} is the size declaration over its body
+          const size = SIZES.find((x) => x.cmd === env)
+          const inner = size ? { ...st, size: size.cmd === 'normalsize' ? undefined : `${size.em}em` } : st
+          this.blocks.push(...this.subBlocks(body.replace(/^\s*(\[[^\]]*\])?(\{[^{}]*\})?/, ''), inner))
           return
         }
         // any other environment (theorems, proofs, boxes from packages…) stays an editable block

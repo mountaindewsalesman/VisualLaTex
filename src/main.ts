@@ -259,6 +259,8 @@ const LatexAttrs = Extension.create({
         attributes: {
           maketitle: { default: null, renderHTML: (a) => (a.maketitle ? { 'data-maketitle': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-maketitle') ? true : null) },
           nodate: { default: null, renderHTML: (a) => (a.nodate ? { 'data-nodate': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-nodate') ? true : null) },
+          // the date shown is the class's default (\\today): the document never set one, so none is written
+          autodate: { default: null, renderHTML: (a) => (a.autodate ? { 'data-autodate': '' } : {}), parseHTML: (el) => (el.hasAttribute('data-autodate') ? true : null) },
         },
       },
       {
