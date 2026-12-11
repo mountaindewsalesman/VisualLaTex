@@ -155,6 +155,8 @@ function caretRect(): DOMRect | null {
   if (!view || view.isDestroyed || !view.hasFocus()) return null
   try {
     const c = view.coordsAtPos(view.state.selection.head)
+    // a position in a block that is not drawn (e.g. amsart's \\date, printed as a footnote) has no place
+    if (!c.top && !c.bottom && !c.left) return null
     return new DOMRect(c.left, c.top, Math.max(1, c.right - c.left), c.bottom - c.top)
   } catch {
     return null
