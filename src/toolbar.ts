@@ -233,13 +233,15 @@ function showPalette(anchor: HTMLElement, tool: MathTool, pick: (tex: string) =>
   el.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - el.offsetWidth - 8))}px`
   el.style.top = `${r.bottom + 4}px`
 }
-document.addEventListener('mousedown', (e) => {
-  if (palette && !palette.contains(e.target as Node)) closePalette()
-})
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closePalette()
-})
-window.addEventListener('blur', closePalette)
+if (typeof document !== 'undefined') {
+  document.addEventListener('mousedown', (e) => {
+    if (palette && !palette.contains(e.target as Node)) closePalette()
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closePalette()
+  })
+  window.addEventListener('blur', closePalette)
+}
 
 /** Handle a click on a math tool button: inserts into `mf`, or opens its menu / palette. */
 export function runMathTool(btn: HTMLElement, mf: FieldLike, toggleNumbered: () => void) {

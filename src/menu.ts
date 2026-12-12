@@ -53,13 +53,15 @@ export function showMenu(anchor: HTMLElement | { x: number; y: number }, entries
   el.style.top = `${top}px`
 }
 
-document.addEventListener('mousedown', (e) => {
-  if (open && !open.contains(e.target as Node)) closeMenu()
-})
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeMenu()
-})
-window.addEventListener('blur', closeMenu)
+if (typeof document !== 'undefined') {
+  document.addEventListener('mousedown', (e) => {
+    if (open && !open.contains(e.target as Node)) closeMenu()
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeMenu()
+  })
+  window.addEventListener('blur', closeMenu)
+}
 
 /** Turns a tree label into an inline text field; resolves with the new value (or null). */
 export function inlineRename(label: HTMLElement, value: string, selectStem = true): Promise<string | null> {
