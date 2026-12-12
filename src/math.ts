@@ -201,6 +201,9 @@ export function insertMathTemplate(editor: Editor, latex: string) {
   wait(0)
 }
 
+/** a formula's element → opens it for editing with the caret nearest a point (clientX, clientY) */
+export const mathEditors = new WeakMap<Element, (x: number, y: number) => void>()
+
 /** Focus the math field rendered for the node at `pos`. */
 export function focusMathAt(view: EditorView, pos: number, where: 'start' | 'end' = 'end') {
   const tryFocus = (attempt: number) => {
@@ -582,28 +585,33 @@ function makeMathView(display: boolean) {
       wantSplit = splitOf(decorations)
       split.setGap(gapOf(decorations))
       if (wantSplit) requestAnimationFrame(() => showSplit())
-      // a click on a part edits the formula, whole, with the caret where the click was
-      dom.addEventListener('mousedown', (ev) => {
-        const e = ev as MouseEvent
-        const host = (e.target as Element | null)?.closest?.('.ml-piece-in') as HTMLElement | null
-        if (!host || e.button !== 0) return
-        e.preventDefault()
-        e.stopPropagation()
-        const p = split.formulaPoint(host, e.clientX, e.clientY)
-        // the math field is shown whole in the formula's place
-        dom.classList.add('editing')
-        const sink = mf.shadowRoot?.querySelector('[part=keyboard-sink]') as HTMLElement | null
-        sink?.focus({ preventScroll: true })
-        mf.focus()
+    }
+
+    // a click edits the formula with the caret where the click was (pointer.ts decides click or drag)
+    mathEditors.set(dom, (x: number, y: number) => {
+      const sink = mf.shadowRoot?.querySelector('[part=keyboard-sink]') as HTMLElement | null
+      sink?.focus({ preventScroll: true })
+      mf.focus()
+      // in a formula broken across lines, the point in the part clicked is the same point of the whole formula
+      const host = split?.key ? ([...dom.querySelectorAll<HTMLElement>('.ml-piece')].find((w) => {
+        const r = w.getBoundingClientRect()
+        return x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 4 && y <= r.bottom + 4
+      })?.querySelector('.ml-piece-in') as HTMLElement | null) : null
+      let px = x
+      let py = y
+      if (host && split) {
+        const p = split.formulaPoint(host, x, y)
         const b = mf.shadowRoot?.querySelector('.ML__latex')?.getBoundingClientRect()
         if (!p || !b) return
-        try {
-          mf.position = mf.getOffsetFromPoint(b.left + p.x, b.top + p.y)
-        } catch {
-          /* leave the caret at the end */
-        }
-      })
-    }
+        px = b.left + p.x
+        py = b.top + p.y
+      }
+      try {
+        mf.position = mf.getOffsetFromPoint(px, py)
+      } catch {
+        /* leave the caret where focusing put it */
+      }
+    })
 
     let numBtn: HTMLButtonElement | null = null
     if (display) {

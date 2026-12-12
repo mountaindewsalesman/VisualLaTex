@@ -27,6 +27,7 @@ import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexH
 import { showMenu } from './menu'
 import { TexBreak } from './texbreak'
 import { LayoutEngine, setScroller } from './layout'
+import { PointerSelection } from './pointer'
 import { AuthorCol } from './front'
 import { PageBreak, PAPER, createPagination, paginationExtension, type PageGeometry, type Note } from './pages'
 import { Figure, insertImageFiles, insertFigureFiles, assetHooks, assetEvents } from './figure'
@@ -315,6 +316,7 @@ const editor = new Editor({
     SlashCommands(pickImage, includeSubfile),
     AppKeys,
     LayoutEngine,
+    PointerSelection,
     TexBreak,
     paginationExtension(pagination),
     SpellCheck,

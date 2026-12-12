@@ -425,7 +425,10 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .ProseMirror .tableWrapper[data-float][data-caption][data-cappos='above'] { padding-bottom: calc(var(--intextsep, 12) * var(--tpt)); margin-bottom: calc(1lh - var(--bl)); }
 .ProseMirror .tableWrapper[data-caption] { counter-increment: tab; }
 .ProseMirror .tab-caption::before { content: 'Table ' counter(tab) ': '; }
-.ProseMirror .selectedCell::after { content: ''; position: absolute; inset: 0; background: rgba(47, 91, 211, 0.12); pointer-events: none; }
+/* selected cells, and formulas and other atoms inside a selected range, look like selected text */
+.ProseMirror .selectedCell::after { content: ''; position: absolute; inset: 0; background: rgba(47, 91, 211, 0.24); pointer-events: none; }
+.ProseMirror .selectedCell ::selection { background: transparent; }
+.ProseMirror .in-selection.math-inline, .ProseMirror .in-selection.math-display, .ProseMirror .in-selection:is(img, .figure, .footnote, sup) { background: rgba(47, 91, 211, 0.24); }
 
 /* page breaks */
 .ProseMirror .page-break {
