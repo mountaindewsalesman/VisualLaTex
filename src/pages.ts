@@ -168,7 +168,7 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): { pos:
     for (const c of Array.from(n.childNodes)) {
       if (c.nodeType === 3) for (let k = 0; k < (c.textContent ?? '').length; k++) units.push({ node: c, off: k })
       else if (c instanceof HTMLElement) {
-        if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap') || c.classList.contains('tex-br')) continue
+        if (c.classList.contains('ProseMirror-separator') || c.classList.contains('ProseMirror-trailingBreak') || c.classList.contains('pgap') || c.classList.contains('tex-br') || c.classList.contains('tex-lsk')) continue
         if (c.classList.contains('tex-split')) c.querySelectorAll<HTMLElement>(':scope > .ml-piece').forEach((p, k) => units.push({ node: c, off: 0, atom: p, piece: k }))
         else if (c.contentEditable === 'false' || c.tagName === 'BR') units.push({ node: c, off: 0, atom: c })
         else walk(c)
@@ -211,33 +211,50 @@ function lineStart(view: EditorView, el: HTMLElement, clientTop: number): { pos:
   }
 }
 
-/** visual lines of a block, in coordinates relative to the editor */
+/**
+ * Visual lines of a block, in coordinates relative to the editor: the boxes' extent (top, bottom), the baseline
+ * (base) and where the line's text would start without the interline glue texbreak.ts adds above it (ttop:
+ * the space a page break drops, .tex-lsk).
+ */
 function lineBoxes(el: HTMLElement, root: HTMLElement) {
   const base = root.getBoundingClientRect()
   const r = document.createRange()
   // the boxes of the text and of atoms (math, footnote marks): a wrapper's box can span two lines
-  // (texbreak's line-break widget does), which would merge them
-  const all: DOMRect[] = []
+  // (texbreak's line-break widget does), which would merge them. A text box spans Latin Modern's ascent
+  // and descent (hhea: 1.127em and 0.29em) around the baseline.
+  type Box = { rect: DOMRect; fs: number; skip: number }
+  const all: Box[] = []
+  /** the interline glue (px) of the .tex-lsk just passed: it is on the line of the text that follows it */
+  let skip = 0
   const walk = (n: globalThis.Node) => {
     for (const c of Array.from(n.childNodes)) {
       if (c.nodeType === 3) {
         r.selectNodeContents(c)
-        all.push(...r.getClientRects())
+        const fs = parseFloat(getComputedStyle(c.parentElement!).fontSize) || 0
+        for (const x of r.getClientRects()) {
+          all.push({ rect: x, fs, skip })
+          if (x.width > 0.5) skip = 0
+        }
       } else if (c instanceof HTMLElement) {
-        if (c.classList.contains('tex-br') || c.classList.contains('pgap')) continue
-        if (c.contentEditable === 'false') all.push(...c.getClientRects())
-        else walk(c)
+        if (c.classList.contains('tex-lsk')) skip = parseFloat(c.style.paddingTop) || 0
+        if (c.classList.contains('tex-br') || c.classList.contains('pgap') || c.classList.contains('tex-lsk')) continue
+        if (c.contentEditable === 'false') {
+          for (const x of c.getClientRects()) all.push({ rect: x, fs: 0, skip })
+          skip = 0
+        } else walk(c)
       }
     }
   }
   walk(el)
-  const rects = all.filter((x) => x.width > 0.5 && x.height > 0.5).sort((a, b) => a.top - b.top)
-  const lines: { top: number; bottom: number; height: number; clientTop: number; clientLeft: number }[] = []
+  const boxes = all.filter((x) => x.rect.width > 0.5 && x.rect.height > 0.5).sort((a, b) => a.rect.top - b.rect.top)
+  const lines: { top: number; bottom: number; height: number; clientTop: number; clientLeft: number; base: number; ttop: number }[] = []
   // a text box is taller than the line spacing when lines are set close (it is the font's whole height):
   // boxes are on the same line when their middles are (inline math and atoms are centred on it too)
   let mid = -Infinity
   let half = 0
-  for (const x of rects) {
+  /** per line: the text's baseline and top, the glue above it */
+  const text: { base: number; top: number; skip: number }[] = []
+  for (const { rect: x, fs, skip: sk } of boxes) {
     const last = lines[lines.length - 1]
     const m = (x.top + x.bottom) / 2
     if (last && Math.abs(m - mid) < Math.max(2, Math.min(half, x.height / 2))) {
@@ -245,11 +262,25 @@ function lineBoxes(el: HTMLElement, root: HTMLElement) {
       last.bottom = last.clientTop + last.height - base.top
       last.clientLeft = Math.min(last.clientLeft, x.left)
     } else {
-      lines.push({ top: x.top - base.top, bottom: x.bottom - base.top, height: x.height, clientTop: x.top, clientLeft: x.left })
+      lines.push({ top: x.top - base.top, bottom: x.bottom - base.top, height: x.height, clientTop: x.top, clientLeft: x.left, base: NaN, ttop: NaN })
+      text.push({ base: NaN, top: NaN, skip: 0 })
       mid = m
       half = x.height / 2
     }
+    const t = text[text.length - 1]
+    if (fs) {
+      const b = x.bottom - 0.29 * fs - base.top
+      if (!(t.base >= b)) t.base = b
+      if (!(t.top <= x.top - base.top)) t.top = x.top - base.top
+    }
+    t.skip = Math.max(t.skip, sk)
   }
+  lines.forEach((l, j) => {
+    // a line of atoms only: its boxes' top, and a baseline a text's depth above their bottom
+    const fs = parseFloat(getComputedStyle(el).fontSize) || 0
+    l.base = Number.isNaN(text[j].base) ? l.bottom - 0.29 * fs : text[j].base
+    l.ttop = (Number.isNaN(text[j].top) ? l.top : text[j].top) - text[j].skip
+  })
   return lines
 }
 
@@ -472,6 +503,17 @@ function penaltyBefore(el: HTMLElement, prev?: HTMLElement): number {
   const listy = (e: HTMLElement) => e.classList.contains('env-block') || /^(UL|OL|LI|BLOCKQUOTE)$/.test(e.tagName)
   if (listy(el) || (prev && listy(prev))) return -51
   return 0
+}
+
+/**
+ * A block that starts a page: TeX drops the interline glue above its first line there and sets the line \topskip
+ * below the top, or as low as it is high when it is taller (texbreak.ts marks a paragraph whose first line has
+ * either: data-tex-first, "glue excess"). What the block's top moves by.
+ */
+function pageTopShift(el: HTMLElement): number {
+  const p = el.tagName === 'P' ? el : el.querySelector('p')
+  const v = (p?.getAttribute('data-tex-first') ?? '').split(' ').map(Number)
+  return v.length === 2 && v.every(Number.isFinite) ? v[1] - v[0] : 0
 }
 
 function pageGap(gap: number, fill: number, top: number, skip = 0) {
@@ -846,6 +888,8 @@ export function createPagination(opts: {
         i = j
       }
     }
+    /** \\maxdepth: half \\topskip, the class's size */
+    const maxDepth = (Math.round((fs * 72.27) / 96) * 96) / 72.27 / 2
     /** the depth of a page's last line (\\@pagedp): a descender's, as most lines have one */
     const lastDepth = 0.194 * fs
 
@@ -940,6 +984,13 @@ export function createPagination(opts: {
         fromPage = prevPage
         newPage = placer.nextTextPage(prevPage)
         target = textTop(newPage) + extra
+      } else if (i === 0 && pageTopShift(it.el) > 0.05) {
+        // the document's first line, taller than \\topskip: as much lower
+        const d = pageTopShift(it.el)
+        const b: Break = { pos: it.pos, margin: Math.round((it.marginTop + d) * 10) / 10, first: true }
+        breaks.push(b)
+        opener[0] = b
+        offset += d
       } else if (tpAt !== undefined) {
         // the document's first block: its space above is the gap
         breaks.push({ pos: it.pos, margin: Math.round((it.marginTop + tpAt) * 10) / 10, tpFirst: true })
@@ -967,6 +1018,7 @@ export function createPagination(opts: {
         }
       }
       if (target !== null && i > 0) {
+        target += pageTopShift(it.el)
         const margin = target - prevBottom - offset
         const b: Break = { pos: it.pos, margin: Math.round(margin * 10) / 10, ptop: printTop(target, newPage), skip: Math.max(0, newPage - fromPage - 1), ...(extra ? { extra } : {}) }
         breaks.push(b)
@@ -1007,9 +1059,8 @@ export function createPagination(opts: {
     function splitLines(v: EditorView, it: Piece, off: number, k: number, own: number, penBefore: number, penAfter: number, lastLine = false): { shift: number; page: number } | null {
       const lines = lineBoxes(it.el, v.dom)
       const found = lines.map((ln) => ({ ...lineStart(v, it.el, ln.clientTop), top: ln.top }))
-      // a text box reaches the face's descent (Latin Modern's hhea: 0.29em) below the baseline
-      const depth = 0.29 * (parseFloat(getComputedStyle(it.el).fontSize) || 0)
-      const baseOf = (j: number, shift: number) => lines[j].bottom - depth + off + shift
+      // a line may hang below the page's last baseline by \\maxdepth (.5\\topskip): a deeper one counts as that much lower (§1003)
+      const baseOf = (j: number, shift: number) => lines[j].base + Math.max(0, lines[j].bottom - lines[j].base - maxDepth) + off + shift
       const n = lines.length
       if (n < 2) return !lastLine && n && decide(k, own, baseOf(0, 0), lines[0].bottom, penBefore, penAfter) ? { shift: 0, page: k } : null
       // \\clubpenalty after a paragraph's first line, \\widowpenalty before its last (\\displaywidowpenalty
@@ -1020,7 +1071,9 @@ export function createPagination(opts: {
       let shift = 0
       const pieces: Break[] = []
       const breakBefore = (j: number) => {
-        const y = lines[j].top + off + shift
+        // the line's text goes to the page's top: the interline glue above it is dropped (and a line taller than
+        // \\topskip is set lower by its .tex-lsk, style.css)
+        const y = lines[j].ttop + off + shift
         endAt(lines[j - 1].bottom + off + shift)
         lastBase[page] = baseOf(j - 1, shift)
         const pageEnd = (page + 1) * pitch - g.gap
@@ -1147,7 +1200,7 @@ export function createPagination(opts: {
         if (!prev) return null
         // the next page with text (pages of floats may come first) and its top floats
         const n = placer.nextTextPage(page)
-        const target = textTop(n)
+        const target = textTop(n) + pageTopShift(c.el)
         endAt(prev.bottom + off + shift)
         const b: Break = { pos: c.pos, margin: Math.round((target - (prev.bottom + off + shift)) * 10) / 10, nested: true, ptop: printTop(target, n), skip: n - page - 1 }
         breaks.push(b)

@@ -10,7 +10,7 @@ MathfieldElement.soundsDirectory = null
 
 import { MATH_ALIASES, normalizeMath, ROOT_TEMPLATES } from './aliases'
 export { ROOT_TEMPLATES }
-import { MED_SKIP, THICK_SKIP, mathAtoms } from './texbreak'
+import { MED_SKIP, THICK_SKIP, mathAtoms, lineSkip } from './texbreak'
 import { measure, requestScroll } from './layout'
 
 const MACROS: Record<string, string> = Object.fromEntries(
@@ -139,6 +139,8 @@ function useThinRules(mf: MathfieldElement) {
       .ML__sqrt-line:before { background: none !important; min-height: 1px !important; box-shadow: inset 0 var(--vl-rule) 0 currentColor; }
       .ML__latex .overline .overline-line:before, .ML__latex .underline .underline-line:before { border-bottom-width: 0 !important; height: 1px; box-shadow: inset 0 calc(-1 * var(--vl-rule)) 0 currentColor; }
       .ML__latex .overline .overline-line:after, .ML__latex .underline .underline-line:after { border-bottom-width: 0 !important; }
+      /* the zero-width space MathLive puts in each vertical list (a strut for its table layout) is not printed: a PDF's text has none */
+      .ML__vlist-s { visibility: hidden; }
       ${MATH_GLUE_CSS}
     `)
   }
@@ -359,8 +361,8 @@ type ExitDir = 'forward' | 'backward' | 'upward' | 'downward'
 interface Split {
   /** the children of .ML__base (top-level operators) the formula is broken after */
   cuts: number[]
-  /** what each \\medmuskip and \\thickmuskip gains in each part (px) */
-  parts: { med: number; thick: number }[]
+  /** what each \\medmuskip and \\thickmuskip gains in each part (px); sk: the interline glue above the line the part starts, beyond \\baselineskip */
+  parts: { med: number; thick: number; sk?: number; st?: number }[]
 }
 
 function splitOf(decorations: readonly Decoration[] | undefined): string | null {
@@ -406,7 +408,8 @@ class SplitView {
     this.gapEl?.remove()
     this.gapEl = null
     this.gap = g
-    const before = g ? this.hosts[g.piece]?.parentElement : null
+    const wrap = g ? this.hosts[g.piece]?.parentElement : null
+    const before = wrap?.previousElementSibling?.classList.contains('tex-lsk') ? wrap.previousElementSibling : wrap
     if (!g || !before) return
     this.gapEl = g.build()
     before.before(this.gapEl)
@@ -472,6 +475,12 @@ class SplitView {
       for (let i = 0; i < kids.length; i++) if (i < from || i > to) (kids[i] as HTMLElement).style.visibility = 'hidden'
       sr.append(copy)
       wrap.append(host)
+      // the interline glue above the part's line, at its start (after a page's gap: TeX drops glue at a page break)
+      const sk = sp.parts[j].sk || sp.parts[j].st ? lineSkip(sp.parts[j].sk ?? 0, 0, sp.parts[j].st ?? 0) : null
+      if (sk) {
+        this.dom.append(sk)
+        this.els.push(sk)
+      }
       this.dom.append(wrap)
       this.els.push(wrap)
       this.hosts.push(host)
