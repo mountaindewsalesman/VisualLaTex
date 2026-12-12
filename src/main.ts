@@ -8,7 +8,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { TextStyle, Color, FontSize } from '@tiptap/extension-text-style'
 import TextAlign from '@tiptap/extension-text-align'
 import { TableKit } from '@tiptap/extension-table'
-import { LTable, LRow, LCell, LHeader } from './tables'
+import { LTable, LRow, LCell, LHeader, tableTarget, tableStyleOf, type TableStyle } from './tables'
 import { Placeholder } from '@tiptap/extensions'
 
 import { pdfFirstPageImage, renderPdfInto } from './pdf'
@@ -333,6 +333,8 @@ const editor = new Editor({
 ;(window as any).editor = editor
 
 function stepSize(dir: 1 | -1): boolean {
+  // a table (selected, all of its cells, or the caret in it) is set in a size as a whole, as LaTeX does ({\\small\\begin{tabular}…})
+  if (editor.chain().focus().stepTableSize(dir).run()) return true
   const cur = sizeCmdFromCss(editor.getAttributes('textStyle').fontSize) ?? 'normalsize'
   const i = SIZES.findIndex((s) => s.cmd === cur)
   const next = SIZES[Math.max(0, Math.min(SIZES.length - 1, i + dir))]
@@ -1030,9 +1032,13 @@ for (const s of SIZES) {
 }
 fontSel.addEventListener('change', () => {
   const s = SIZES.find((x) => x.cmd === fontSel.value)!
+  if (editor.chain().focus().setTableSize(s.cmd).run()) return
   if (s.cmd === 'normalsize') editor.chain().focus().unsetFontSize().run()
   else editor.chain().focus().setFontSize(`${s.em}em`).run()
 })
+
+const tableStyleSel = $<HTMLSelectElement>('#table-style')
+tableStyleSel.addEventListener('change', () => editor.chain().focus().setTableStyle(tableStyleSel.value as TableStyle).run())
 
 const blockSel = $<HTMLSelectElement>('#block-style')
 blockSel.addEventListener('change', () => {
@@ -1171,9 +1177,12 @@ function updateToolbar() {
             ? 'h3'
             : 'paragraph'
   const ts = editor.getAttributes('textStyle')
-  fontSel.value = sizeCmdFromCss(ts.fontSize) ?? 'normalsize'
+  const tbl = tableTarget(editor.state)
+  fontSel.value = tbl ? (tbl.node.attrs.size ?? 'normalsize') : (sizeCmdFromCss(ts.fontSize) ?? 'normalsize')
   $('#color-swatch').style.background = (mathFocus?.isConnected && mathColor(mathFocus)) || ts.color || '#000'
   $('#table-tools').classList.toggle('visible', editor.isActive('table'))
+  const $t = editor.state.selection.$from
+  for (let d = $t.depth; d > 0; d--) if ($t.node(d).type.name === 'table') tableStyleSel.value = tableStyleOf($t.node(d))
   ;($('[data-cmd="undo"]') as HTMLButtonElement).disabled = collab.active ? !collab.canUndo() : !editor.can().undo()
   ;($('[data-cmd="redo"]') as HTMLButtonElement).disabled = collab.active ? !collab.canRedo() : !editor.can().redo()
 }
