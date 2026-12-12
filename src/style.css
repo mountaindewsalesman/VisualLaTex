@@ -379,6 +379,9 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .ProseMirror li::marker { font-weight: 400; }
 .ProseMirror blockquote { margin: 0.5em 2.5em; padding: 0; }
 .ProseMirror code { font-family: 'CMU Typewriter', monospace; font-size: 1em; }
+/* \texttt in a line: TeX's line is as high as its characters (texbreak.ts spaces the lines by them), not as the
+   typewriter face's ascent and descent, which would spread the line box (a 12pt \baselineskip became 12.75pt) */
+.ProseMirror :is(p, li, h1, h2, h3, h4) code { line-height: 0; }
 .ProseMirror pre {
   font-family: 'CMU Typewriter', monospace; white-space: pre-wrap; margin: 0.5em 0 0.8em; padding: 0;
   font-size: 1em; line-height: 1.2;
@@ -400,11 +403,17 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 }
 
 /* tables */
-/* tables: tabular as LaTeX sets it. Columns are as wide as their text plus \tabcolsep (6pt) each side, rules are
-   0.4pt (\arrayrulewidth) box-shadows that take their space from the padding, rows have a strut of
-   0.7 / 0.3 \baselineskip. Cell attributes: data-bl / data-br (vertical rules, "-off" when absent), data-pw (p{} column),
-   rows: data-rules (\hline "h", booktabs "top" "mid"), the wrapper: data-end (rules below the last row), data-place. */
+/* tables: tabular as LaTeX sets it (tables.ts). Columns are as wide as their text plus \tabcolsep (6pt) each side (the
+   'tables' layout pass), rows have a strut of 0.7 / 0.3 \baselineskip of the table's size (data-size), the rules and space
+   between rows are the cells' padding and backgrounds (--cpt / --rt above a row, --cpb / --rb below the last; decorations
+   of tables.ts), vertical rules are 0.4pt (\arrayrulewidth) backgrounds beside the row. Cell attributes: data-bl / data-br
+   (vertical rules, "-off" when absent), data-pw (p{} column); the wrapper: data-place, data-size. */
 #pages { --tpt: calc(96px / 72.27); --rw: calc(0.4 * var(--tpt)); }
+/* booktabs' lengths are set in em and ex of the font in force when it is loaded (the \normalsize one), so they are
+   lengths, the same in a \small tabular: computed here, at the wrapper, whose font is the text's (tables.ts) */
+@property --bt-em { syntax: '<length>'; inherits: true; initial-value: 0px; }
+@property --bt-ex { syntax: '<length>'; inherits: true; initial-value: 0px; }
+.ProseMirror .tableWrapper { --bt-em: calc(1em * var(--tq, 1)); --bt-ex: calc(0.430555em); }
 /* The tabular is a box in a line: the baseline is --a below the top of a 1lh line and --b above its bottom (Latin Modern: about
    (lh +- 0.55em) / 2), TeX puts \lineskip (1pt) between a line and a box taller than the baselineskip: the depth of the line
    above (--tex-prevd, texbreak.ts; else ~0.15em) and the height of the line below (--tex-nexth; else an ascender, 0.694em). */
@@ -423,31 +432,20 @@ code { font-family: 'CMU Typewriter', ui-monospace, monospace; font-size: 0.95em
 .ProseMirror td, .ProseMirror th {
   border: 0; box-sizing: content-box; vertical-align: baseline; position: relative; text-align: left; font-weight: inherit; white-space: nowrap;
   padding: var(--cpt, 0px) calc(var(--cpr, 0px) + 6 * var(--tpt)) var(--cpb, 0px) calc(var(--cpl, 0px) + 6 * var(--tpt));
-  background: var(--gl, none), var(--gr, none), var(--gt, none), var(--gb, none);
+  background: var(--gl, none), var(--gr, none), var(--rt, none), var(--rb, none);
 }
 .ProseMirror th { font-weight: 700; }
-.ProseMirror :is(td, th)::before { content: none; position: absolute; left: -0.5px; right: -0.5px; background: #000; }
-.ProseMirror tr:is([data-rules='h h'], [data-rules~='top'], [data-rules~='mid']) > :is(td, th)::before { content: ''; }
 .ProseMirror td[data-pw], .ProseMirror th[data-pw] { white-space: normal; text-align: justify; }
+/* a cell of an l, c or r column is one line (an \hbox): its paragraph does not wrap */
+#pages .ProseMirror :is(td, th):not([data-pw]) > p { white-space: nowrap; }
 /* an empty cell keeps a width to click in */
 .ProseMirror :is(td, th):has(> p:only-child > br:only-child) { min-width: 2em; }
-.ProseMirror :is(td, th):not([data-bl-off]) { --gl: linear-gradient(#000 0 0) left / var(--rw) 100% no-repeat; --cpl: var(--rw); }
-.ProseMirror :is(td, th):last-child:not([data-br-off]) { --gr: linear-gradient(#000 0 0) right / var(--rw) 100% no-repeat; --cpr: var(--rw); }
-.ProseMirror tr[data-rules~='h'] > :is(td, th) { --gt: linear-gradient(#000 0 0) top / 100% var(--rw) no-repeat; --cpt: var(--rw); }
-.ProseMirror tr[data-rules='h h'] > :is(td, th) { --gt: linear-gradient(#000 0 0) top / 100% var(--rw) no-repeat; --cpt: calc(7 * var(--rw)); }
-.ProseMirror tr[data-rules='h h'] > :is(td, th)::before { top: calc(6 * var(--rw)); height: var(--rw); }
-.ProseMirror tr[data-rules~='c'] > :is(td, th) { --cpt: var(--rw); }
-.ProseMirror tr[data-rules~='c'] > :is(td, th)[data-ct] { --gt: linear-gradient(#000 0 0) top / 100% var(--rw) no-repeat; }
-.ProseMirror tr[data-rules~='top'] > :is(td, th) { --cpt: calc(0.08em + 0.65ex); }
-.ProseMirror tr[data-rules~='top'] > :is(td, th)::before { top: 0; height: 0.08em; }
-.ProseMirror tr[data-rules~='mid'] > :is(td, th) { --cpt: calc(1.05ex + 0.05em); }
-.ProseMirror tr[data-rules~='mid'] > :is(td, th)::before { top: 0.4ex; height: 0.05em; }
-.ProseMirror .tableWrapper[data-end~='h'] tr:last-child > :is(td, th) { --gb: linear-gradient(#000 0 0) bottom / 100% var(--rw) no-repeat; --cpb: var(--rw); }
-.ProseMirror .tableWrapper[data-end='h h'] tr:last-child > :is(td, th) { --cpb: calc(7 * var(--rw)); }
-.ProseMirror .tableWrapper[data-end='h h'] tr:last-child > :is(td, th)::after { content: ''; position: absolute; left: -0.5px; right: -0.5px; bottom: calc(6 * var(--rw)); height: var(--rw); background: #000; }
-.ProseMirror .tableWrapper[data-end~='bot'] tr:last-child > :is(td, th) { --cpb: calc(1.05ex + 0.08em); }
-.ProseMirror .tableWrapper[data-end~='bot'] tr:last-child > :is(td, th)::after { content: ''; position: absolute; left: -0.5px; right: -0.5px; bottom: 0.65ex; height: 0.08em; background: #000; }
-.ProseMirror td > p, .ProseMirror th > p { margin: var(--xt, 0px) 0 var(--xb, 0px); text-indent: 0; text-align: inherit; min-height: 0; position: relative; top: calc(0.7lh - var(--bl)); }
+/* vertical rules (\arrayrulewidth) take no width in LaTeX's tabular (\@arrayrule: \hskip -.5\arrayrulewidth \vline
+   \hskip -.5\arrayrulewidth); with the array package they do (--vrw, classstyle.ts). They run along the row, not through the space and rules between rows (--cpt, --cpb);
+   those are drawn by the cells' decorations (tables.ts: --rt above the row, --rb below the last) */
+.ProseMirror :is(td, th):not([data-bl-off]) { --gl: linear-gradient(#000 0 0) left 0 top var(--cpt, 0px) / var(--rw) calc(100% - var(--cpt, 0px) - var(--cpb, 0px)) no-repeat; --cpl: var(--vrw, 0px); }
+.ProseMirror :is(td, th):last-child:not([data-br-off]) { --gr: linear-gradient(#000 0 0) right 0 top var(--cpt, 0px) / var(--rw) calc(100% - var(--cpt, 0px) - var(--cpb, 0px)) no-repeat; --cpr: var(--vrw, 0px); }
+.ProseMirror td > p, .ProseMirror th > p { margin: var(--xt, 0px) 0 var(--xb, 0px); text-indent: 0; text-align: inherit; min-height: 0; position: relative; top: calc(0.7lh - var(--tbl, var(--bl))); }
 /* a p{} column is as wide as given, not as wide as its text */
 .ProseMirror td[data-pw] > p, .ProseMirror th[data-pw] > p { width: 0; min-width: 100%; }
 .ProseMirror .tab-caption .cap-text { outline: none; cursor: text; }

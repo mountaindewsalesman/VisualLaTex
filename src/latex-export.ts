@@ -3,6 +3,7 @@ import type { JSONContent } from '@tiptap/core'
 import { normalizeMath } from './aliases'
 import { inlineLatex, type InlineOptions } from './latex-inline'
 import { mathColorsToLatex } from './texcolor'
+import { parseRules, ruleLatex } from './tabrules'
 
 export interface DocSettings {
   paper: 'letter' | 'a4'
@@ -288,7 +289,6 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
       const cellSpec = (c: JSONContent, last: boolean) => `${c.attrs?.bl === false ? '' : '|'}${letter(c)}${last && c.attrs?.br !== false ? '|' : ''}`
       const colSpecs = specCells.map((c, i) => cellSpec(c, i === specCells.length - 1))
       const spec = colSpecs.join('') || 'l'
-      const ruleCmd = (t: string) => (t === 'h' ? '\\hline' : t === 'top' ? '\\toprule' : t === 'mid' ? '\\midrule' : t === 'bot' ? '\\bottomrule' : '')
       const lines = rows.map((r) => {
         const rc = r.content ?? []
         let col = 1
@@ -304,28 +304,30 @@ function block(n: JSONContent, ctx: Ctx, settings: DocSettings): string {
           col += span
           return span === 1 && mine === colSpec ? body : `\\multicolumn{${span}}{${mine}}{${body}}`
         })
-        const rules = String(r.attrs?.rules ?? 'h')
-          .split(' ')
-          .map(ruleCmd)
-          .filter(Boolean)
-        return [...rules, ...clines].map((x) => `${x}\n`).join('') + `${cells.join(' & ')} \\\\`
+        // the rules in the order written; \\cline comes from the cells it is over
+        const toks = parseRules(r.attrs?.rules ?? 'h')
+        if (clines.length && !toks.some((t) => t.k === 'c')) toks.push({ k: 'c' })
+        const rules = toks.flatMap((t) => (t.k === 'c' ? clines : [ruleLatex(t)]))
+        return rules.map((x) => `${x}\n`).join('') + `${cells.join(' & ')} \\\\`
       })
-      const end = String(n.attrs?.end ?? 'h')
-        .split(' ')
-        .map(ruleCmd)
+      const end = parseRules(n.attrs?.end ?? 'h')
+        .map(ruleLatex)
         .filter(Boolean)
         .join('\n')
       const tab = `\\begin{tabular}{${spec}}\n${lines.join('\n')}${end ? `\n${end}` : ''}\n\\end{tabular}`
       const place = n.attrs?.place ?? 'center'
+      // the table's size: a declaration in the environment around the tabular, or a group of its own
+      const size = n.attrs?.size && n.attrs.size !== 'normalsize' ? `\\${n.attrs.size}` : ''
       if (n.attrs?.float) {
         const cap = n.attrs?.caption != null ? `\\caption{${captionLatex(String(n.attrs.caption))}}` : ''
         const lab = n.attrs?.label ? `\n\\label{${n.attrs.label}}` : ''
         const above = n.attrs?.cappos === 'above'
         const fps = n.attrs?.fps === null || n.attrs?.fps === undefined ? '[h]' : n.attrs.fps ? `[${n.attrs.fps}]` : ''
-        return `\\begin{table}${fps}\n${place === 'center' ? '\\centering\n' : ''}${above && cap ? `${cap}\n` : ''}${tab}${!above && cap ? `\n${cap}` : ''}${lab}\n\\end{table}`
+        return `\\begin{table}${fps}\n${place === 'center' ? '\\centering\n' : ''}${size ? `${size}\n` : ''}${above && cap ? `${cap}\n` : ''}${tab}${!above && cap ? `\n${cap}` : ''}${lab}\n\\end{table}`
       }
-      if (place === 'center') return `\\begin{center}\n${tab}\n\\end{center}`
-      return place === 'left' ? `\\noindent${tab}` : tab
+      if (place === 'center') return `\\begin{center}\n${size ? `${size}\n` : ''}${tab}\n\\end{center}`
+      const body = size ? `{${size}\n${tab}}` : tab
+      return place === 'left' ? `\\noindent${body}` : body
     }
     default:
       return blocks(n.content, ctx, settings)
@@ -503,6 +505,7 @@ const PACKAGE_RULES: [RegExp, string, string, string[]?][] = [
   [new RegExp(`\\\\(${AMSFONTS_CMDS})(?![a-zA-Z])`), 'amssymb', '\\usepackage{amssymb}', ['amsfonts']],
   [/\\(includegraphics|rotatebox|scalebox|resizebox|reflectbox)(?![a-zA-Z])/, 'graphicx', '\\usepackage{graphicx}', ['graphics']],
   [/\\begin\{(figure|table)\*?\}\[[^\]]*H/, 'float', '\\usepackage{float}'],
+  [/\\(toprule|midrule|bottomrule|cmidrule|addlinespace|specialrule)(?![a-zA-Z])/, 'booktabs', '\\usepackage{booktabs}'],
   [/\\(uline|sout|xout|uwave|uuline|dashuline|dotuline)(?![a-zA-Z])/, 'ulem', '\\usepackage[normalem]{ulem}'],
   // color.sty knows named colours; models like HTML and expressions like red!50 are xcolor's
   [/\\(textcolor|color|colorbox|fcolorbox|pagecolor)(?![a-zA-Z])/, 'xcolor', '\\usepackage{xcolor}', ['color']],

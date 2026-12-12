@@ -15,13 +15,14 @@ export type Context = 'text' | 'table' | 'math' | 'display'
 
 /** Groups that are always visible. */
 const ALWAYS = ['history', 'zoom', 'insert']
-const TEXT = ['para', 'fmt', 'color', 'link', 'align', 'lists']
+const TEXT = ['para', 'size', 'fmt', 'color', 'link', 'align', 'lists']
 const MATH = ['math-struct', 'math-ops', 'math-symbols', 'math-font', 'color']
 
 export const GROUPS_BY_CONTEXT: Record<Context, readonly string[]> = {
   text: [...ALWAYS, ...TEXT],
-  // a table cell holds text, but not headings or lists: the room goes to the table's own tools
-  table: [...ALWAYS, 'fmt', 'color', 'link', 'align', 'table'],
+  // a table cell holds text, but not headings or lists: the room goes to the table's own tools. The size
+  // controls size the whole table when the caret is in a cell or the table is selected (tableTarget)
+  table: [...ALWAYS, 'size', 'fmt', 'color', 'link', 'align', 'table'],
   math: [...ALWAYS, ...MATH],
   display: [...ALWAYS, ...MATH, 'math-num'],
 }

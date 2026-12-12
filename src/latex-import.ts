@@ -219,17 +219,39 @@ function parseMulticolumn(txt: string): { span: number; spec: string; body: stri
   return { span: parseInt(m[1]), spec: txt.slice(s0 + 1, s1), body: rest.slice(b0 + 1, b1) }
 }
 
-/** The rules of a row's lead-in (\hline, \cline, booktabs) and what is left of the row. */
+/**
+ * The rules of a row's lead-in (\hline, \cline, booktabs' \toprule, \midrule, \bottomrule, \cmidrule, \addlinespace), as the
+ * row's rule tokens (tables.ts), the \cline ranges, and what is left of the row.
+ */
 function leadRules(row: string): { rules: string[]; clines: string[]; rest: string } {
   const rules: string[] = []
   const clines: string[] = []
   let rest = row
+  const arg = (s: string | undefined) => (s ?? '').replace(/\s+/g, '')
   for (;;) {
-    const m = /^\s*\\(hline|toprule|midrule|bottomrule|cline|cmidrule)(?![a-zA-Z])\s*(?:\[[^\]]*\])?(?:\([^)]*\))?(?:\{([^}]*)\})?/.exec(rest)
+    const m = /^\s*\\(hline|toprule|midrule|bottomrule|cline|cmidrule|addlinespace|morecmidrules)(?![a-zA-Z])\s*(?:\[([^\]]*)\])?\s*(?:\(([^)]*)\))?\s*/.exec(rest)
     if (!m) break
     rest = rest.slice(m[0].length)
-    if (m[1] === 'cline' || m[1] === 'cmidrule') clines.push(m[2] ?? '')
-    else rules.push(m[1] === 'hline' ? 'h' : m[1] === 'toprule' ? 'top' : m[1] === 'midrule' ? 'mid' : 'bot')
+    let range = ''
+    if (m[1] === 'cline' || m[1] === 'cmidrule') {
+      const r = /^\{([^}]*)\}/.exec(rest)
+      if (r) {
+        range = r[1].trim()
+        rest = rest.slice(r[0].length)
+      }
+    }
+    const w = arg(m[2])
+    if (m[1] === 'cline') {
+      clines.push(range)
+      if (!rules.includes('c')) rules.push('c')
+    } else if (m[1] === 'cmidrule') {
+      const t = arg(m[3])
+      if (/^\d+(-\d+)?$/.test(range)) rules.push(`cm:${range}${t || w ? `:${t}` : ''}${w ? `:${w}` : ''}`)
+    } else if (m[1] === 'addlinespace') rules.push(w ? `add:${w}` : 'add')
+    else if (m[1] !== 'morecmidrules') {
+      const k = m[1] === 'hline' ? 'h' : m[1] === 'toprule' ? 'top' : m[1] === 'midrule' ? 'mid' : 'bot'
+      rules.push(w && k !== 'h' ? `${k}:${w}` : k)
+    }
   }
   return { rules, clines, rest }
 }
@@ -442,6 +464,12 @@ class Parser {
             if (b.type === 'figure') b.attrs = { ...b.attrs, align }
             this.blocks.push(b)
           }
+          continue
+        }
+        // a tabular in a group of its own with declarations before it ({\\small\\begin{tabular}…}): the tabular, in that size
+        if (!inlineOnly && /^\s*(\\[a-zA-Z]+\s*)*\\begin\{(tabular|tabularx|array)\}[\s\S]*\\end\{\2\}\s*$/.test(inner)) {
+          this.flush()
+          this.blocks.push(...this.subBlocks(inner, st))
           continue
         }
         // a group may contain size switches that only apply inside it
@@ -1038,6 +1066,9 @@ class Parser {
           rowsIn.push({ rules: lead.rules, clines: lead.clines, cells: splitTop(lead.rest.trim(), /&/g) })
         })
         if (!rowsIn.length) return
+        // a size declared before the tabular (\begin{center}\small, {\small\begin{tabular}…}) is the table's size, not each cell's
+        const tsize = st.size ? SIZES.find((x) => `${x.em}em` === st.size)?.cmd : undefined
+        const stCell: Style = tsize ? { ...st, size: undefined } : st
         const content = rowsIn.map((row, ri) => {
           let col = 0
           let pendingBl = false
@@ -1056,7 +1087,7 @@ class Parser {
             pendingBl = false
             col += colspan
             const lastCol = col >= spec.length
-            const inl = this.inlineTrim(txt, st)
+            const inl = this.inlineTrim(txt, stCell)
             const allBold = ri === 0 && inl.length > 0 && inl.every((n) => n.marks?.some((m) => m.type === 'bold'))
             if (allBold) inl.forEach((n) => (n.marks = n.marks?.filter((m) => m.type !== 'bold')))
             // a rule between two columns is drawn once, as the left rule of the right one
@@ -1080,11 +1111,11 @@ class Parser {
               c0 += span
             }
           }
-          const rules = [...row.rules, ...(row.clines.length ? ['c'] : [])].join(' ')
+          const rules = row.rules.join(' ')
           return { type: 'tableRow', attrs: { rules }, content: cells }
         })
         const place = this.align === 'center' ? 'center' : this.align === 'left' || this.align === 'right' ? 'left' : 'inline'
-        this.pushBlock({ type: 'table', attrs: { place, end: end.join(' '), ...(tabStretch !== 1 ? { stretch: tabStretch } : {}), ...(tabExtra ? { extra: tabExtra } : {}) }, content })
+        this.pushBlock({ type: 'table', attrs: { place, end: end.join(' '), ...(tsize ? { size: tsize } : {}), ...(tabStretch !== 1 ? { stretch: tabStretch } : {}), ...(tabExtra ? { extra: tabExtra } : {}) }, content })
         return
       }
       default: {

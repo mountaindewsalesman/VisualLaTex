@@ -216,7 +216,42 @@ export function classStyleCss(preamble: string): string {
   }
   rules.push(theoremCounterCss(preamble))
   rules.push(bodyCss(preamble))
+  rules.push(tableSizeCss(preamble))
   return rules.join('\n')
+}
+
+/** size10/11/12.clo: the size commands' font size and \\baselineskip (pt) */
+const CLO_SIZES: Record<10 | 11 | 12, Record<string, [number, number]>> = {
+  10: { tiny: [5, 6], scriptsize: [7, 8], footnotesize: [8, 9.5], small: [9, 11], normalsize: [10, 12], large: [12, 14], Large: [14.4, 18], LARGE: [17.28, 22], huge: [20.74, 25], Huge: [24.88, 30] },
+  11: { tiny: [6, 7], scriptsize: [8, 9.5], footnotesize: [9, 11], small: [10, 12], normalsize: [10.95, 13.6], large: [12, 14], Large: [14.4, 18], LARGE: [17.28, 22], huge: [20.74, 25], Huge: [24.88, 30] },
+  12: { tiny: [6, 7], scriptsize: [8, 9.5], footnotesize: [10, 12], small: [10.95, 13.6], normalsize: [12, 14.5], large: [14.4, 18], Large: [17.28, 22], LARGE: [20.74, 25], huge: [24.88, 30], Huge: [24.88, 30] },
+}
+/** the quad (\\fontdimen6, booktabs' em) of the cm font TeX sets text of `pt` in, in units of its size */
+function cmQuad(pt: number): number {
+  const d = lmDesign(pt)
+  return ({ 5: 1.361133, 6: 1.222209, 7: 1.138894, 8: 1.062515, 9: 1.027771, 10: 1.000003, 12: 0.9791565, 17: 0.917237 } as Record<number, number>)[d] ?? 1
+}
+
+/**
+ * A table's size (tables.ts: \\small… declared for the tabular) as LaTeX sets it: the size's font and \\baselineskip (so the
+ * rows' struts, .7 and .3 \\baselineskip, follow), and its quad (--tq, for em in the tabular). \\tabcolsep, \\arrayrulewidth and
+ * booktabs' rules and spaces are lengths, the same at every size. A float's caption is \\normalsize (\\@caption).
+ */
+export function tableSizeCss(preamble: string): string {
+  const src = preamble.replace(/(^|[^\\])%.*$/gm, '$1')
+  const cls = /\\documentclass(?:\[([^\]]*)\])?\{([^}]*)\}/.exec(src)
+  const n = Number(/(\d+)pt/.exec(cls?.[1] ?? '')?.[1] ?? 10)
+  const z = CLO_SIZES[n >= 12 ? 12 : n === 11 ? 11 : 10]
+  const body = z.normalsize[0]
+  const S = '#pages .ProseMirror .tableWrapper'
+  // a | in the column spec takes the rule's width with the array package (and the packages that load it), none without
+  const arrayPkg = /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\b(array|tabularx|tabulary|colortbl|makecell|dcolumn|siunitx|arydshln|tabu)\b/.test(src)
+  const r = [`${S} { --tq: ${cmQuad(body)};${arrayPkg ? ' --vrw: calc(0.4 * 96px / 72.27);' : ''} }`]
+  for (const [cmd, [pt, B]] of Object.entries(z)) {
+    if (cmd === 'normalsize') continue
+    r.push(`${S}[data-size="${cmd}"] table { font-size: ${Math.round((pt / body) * 100000) / 100000}em; line-height: ${Math.round((B / pt) * 100000) / 100000}; ${lmFont(pt)}; --tq: ${cmQuad(pt)}; }`)
+  }
+  return r.join('\n')
 }
 
 let dateNote = false

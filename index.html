@@ -102,6 +102,8 @@
         <option value="h3">Subsubsection</option>
         <option value="code">Code (verbatim)</option>
         </select>
+      </div>
+      <div class="tb-group" data-group="size">
         <button data-cmd="size-down" title="Smaller text (Ctrl+Shift+,)">A<small>−</small></button>
         <select id="font-size" title="Text size (LaTeX size command)"></select>
         <button data-cmd="size-up" title="Bigger text (Ctrl+Shift+.)">A<small>+</small></button>
@@ -143,12 +145,12 @@
       <div class="tb-group" data-group="math-font"></div>
       <div class="tb-group" data-group="math-num"></div>
       <div class="tb-group" data-group="table">
+        <select id="table-style" title="Table style: booktabs rules, a grid of rules (|l|l| and \hline), or none"><option value="booktabs">Booktabs</option><option value="grid">Grid</option><option value="plain">Plain</option></select>
         <button data-cmd="row-add" title="Add row below">+row</button>
         <button data-cmd="col-add" title="Add column right">+col</button>
         <button data-cmd="row-del" title="Delete row">−row</button>
         <button data-cmd="col-del" title="Delete column">−col</button>
         <button data-cmd="table-del" title="Delete table">✕tbl</button>
-        <!-- table style / whole-table size controls (setTableStyle, setTableSize) go here -->
       </div>
       <span class="tb-spacer"></span>
       <div class="tb-group" data-group="insert">

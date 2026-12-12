@@ -737,7 +737,7 @@ export class ItemBuilder {
  * The item list of a paragraph node at `pos` (the position before it), measured with the fonts
  * the page uses. Returns null when something cannot be measured yet (fonts loading).
  */
-export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: HTMLElement): Item[] | null {
+export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: HTMLElement, natural = false): Item[] | null {
   const b = new ItemBuilder()
   const items = b.items
   const pcs = getComputedStyle(el)
@@ -752,7 +752,8 @@ export function paragraphItems(view: EditorView, node: PMNode, pos: number, el: 
   const floatHead = intrude > 0 ? (!el.previousElementSibling && el.parentElement?.classList.contains('env-body') ? el.parentElement.previousElementSibling : el.previousElementSibling) : null
   const fix = floatHead && getComputedStyle(floatHead).float !== 'none' ? texCorrection(floatHead) : 0
   // a negative indent (a description's first line starts \\itemindent before the list text) is a box of negative width
-  if (indent + intrude > 0.01 || indent < -0.01) items.push({ k: 'box', w: indent + intrude + fix, cw: indent + intrude })
+  // (natural: the text alone, set on one line, as in a tabular's cell; where it starts on its line is the cell's alignment)
+  if (!natural && (indent + intrude > 0.01 || indent < -0.01)) items.push({ k: 'box', w: indent + intrude + fix, cw: indent + intrude })
   const amsthm = getComputedStyle(el).getPropertyValue('--amsthm').trim() === '1'
   // a floated theorem head: with amsthm its spaces and the 5pt gap after it are glue of the first line
   // (the float cannot stretch, so what they gain or lose is carried to the line's first space)
@@ -1245,6 +1246,39 @@ function texJustifyNow(el: HTMLElement): boolean {
 const cache = new WeakMap<PMNode, { key: string; rel: Rel | null }>()
 /** counts font loads: a paragraph measured before one (its equations drawn in a fallback face) is measured again */
 let fontGeneration = 0
+/** changes when a font has loaded: what was measured before may have been measured in a fallback */
+export const fontsGeneration = () => fontGeneration
+
+/**
+ * The natural width TeX gives the text of a paragraph set on one line, as in a cell of an l, c or r column
+ * (\\halign sets each cell as an \\hbox of its natural width): its boxes and glue at their natural widths, the
+ * widest piece between forced breaks. Null when it cannot be measured yet (a font is loading).
+ */
+export function naturalWidth(view: EditorView, node: PMNode, pos: number, el: HTMLElement): number | null {
+  const items = paragraphItems(view, node, pos, el, true)
+  if (!items) return null
+  let max = 0
+  // a piece's glue at its ends is dropped (\\ignorespaces at a cell's start, \\unskip at its end)
+  let w = 0
+  let glue = 0
+  let started = false
+  for (const it of items) {
+    if (it.k === 'pen') {
+      if (it.p <= -10000) {
+        max = Math.max(max, w)
+        w = glue = 0
+        started = false
+      }
+    } else if (it.k === 'glue') {
+      if (started && !it.fil) glue += it.w
+    } else {
+      w += glue + it.w
+      glue = 0
+      started = true
+    }
+  }
+  return Math.max(max, w)
+}
 
 /** the interline glue above a line beyond \\baselineskip (§679): a zero-width box in the line, as high above the
  *  baseline as the paragraph's strut and `px` more (its own strut is the paragraph's: font and line height from --tex-pf) */
