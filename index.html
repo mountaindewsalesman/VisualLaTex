@@ -71,11 +71,18 @@
       </div>
     </header>
 
-    <nav class="toolbar" id="toolbar">
-      <button data-cmd="undo" title="Undo (Ctrl+Z)">↶</button>
-      <button data-cmd="redo" title="Redo (Ctrl+Shift+Z)">↷</button>
-      <span class="sep"></span>
-      <select id="zoom" title="Zoom (Ctrl+Alt+= / Ctrl+Alt+−)">
+    <nav class="toolbar" id="toolbar" data-ctx="text">
+      <!--
+        One toolbar, several contexts. Every group below carries data-group; which groups show in which
+        context is decided in ONE place, src/toolbar.ts (GROUPS_BY_CONTEXT). The math groups are filled in
+        from MATH_TOOLS in the same file. Do not hide or show groups anywhere else.
+      -->
+      <div class="tb-group" data-group="history">
+        <button data-cmd="undo" title="Undo (Ctrl+Z)">↶</button>
+        <button data-cmd="redo" title="Redo (Ctrl+Shift+Z)">↷</button>
+      </div>
+      <div class="tb-group" data-group="zoom">
+        <select id="zoom" title="Zoom (Ctrl+Alt+= / Ctrl+Alt+−)">
         <option value="fit">Fit</option>
         <option value="0.5">50%</option>
         <option value="0.75">75%</option>
@@ -84,59 +91,76 @@
         <option value="1.25">125%</option>
         <option value="1.5">150%</option>
         <option value="2">200%</option>
-      </select>
-      <span class="sep"></span>
-      <select id="block-style" title="Paragraph style">
+        </select>
+      </div>
+      <div class="tb-group" data-group="para">
+        <select id="block-style" title="Paragraph style">
         <option value="paragraph">Normal text</option>
         <option value="title">Title</option>
         <option value="h1">Section</option>
         <option value="h2">Subsection</option>
         <option value="h3">Subsubsection</option>
         <option value="code">Code (verbatim)</option>
-      </select>
-      <button data-cmd="size-down" title="Smaller text (Ctrl+Shift+,)">A<small>−</small></button>
-      <select id="font-size" title="Text size (LaTeX size command)"></select>
-      <button data-cmd="size-up" title="Bigger text (Ctrl+Shift+.)">A<small>+</small></button>
-      <span class="sep"></span>
-      <button data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
-      <button data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
-      <button data-cmd="underline" title="Underline (Ctrl+U)"><u>U</u></button>
-      <button data-cmd="strike" title="Strikethrough (Ctrl+Shift+S)"><s>S</s></button>
-      <button data-cmd="smallcaps" title="Small caps (\textsc)" style="font-variant: small-caps">Sc</button>
-      <button data-cmd="uppercase" title="All caps (\MakeUppercase)">AA</button>
-      <button data-cmd="code" title="Typewriter (Ctrl+E)"><span class="tt">tt</span></button>
-      <label class="color-btn" title="Text color">
+        </select>
+        <button data-cmd="size-down" title="Smaller text (Ctrl+Shift+,)">A<small>−</small></button>
+        <select id="font-size" title="Text size (LaTeX size command)"></select>
+        <button data-cmd="size-up" title="Bigger text (Ctrl+Shift+.)">A<small>+</small></button>
+      </div>
+      <div class="tb-group" data-group="fmt">
+        <button data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+        <button data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+        <button data-cmd="underline" title="Underline (Ctrl+U)"><u>U</u></button>
+        <button data-cmd="strike" title="Strikethrough (Ctrl+Shift+S)"><s>S</s></button>
+        <button data-cmd="smallcaps" title="Small caps (\textsc)" style="font-variant: small-caps">Sc</button>
+        <button data-cmd="uppercase" title="All caps (\MakeUppercase)">AA</button>
+        <button data-cmd="code" title="Typewriter (Ctrl+E)"><span class="tt">tt</span></button>
+      </div>
+      <div class="tb-group" data-group="color">
+        <label class="color-btn" title="Text color">
         <span class="color-a">A</span><span id="color-swatch"></span>
         <input type="color" id="text-color" value="#c0392b" />
-      </label>
-      <button data-cmd="link" title="Link (Ctrl+K)">
+        </label>
+      </div>
+      <div class="tb-group" data-group="link" data-foldable>
+        <button data-cmd="link" title="Link (Ctrl+K)">
         <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></svg>
-      </button>
-      <span class="sep"></span>
-      <button data-cmd="align-left" title="Align left (Ctrl+Shift+L)"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 10h12M3 14h18M3 18h12" /></svg></button>
-      <button data-cmd="align-center" title="Center (Ctrl+Shift+C)"><svg viewBox="0 0 24 24"><path d="M3 6h18M6 10h12M3 14h18M6 18h12" /></svg></button>
-      <button data-cmd="align-right" title="Align right (Ctrl+Shift+R)"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 10h12M3 14h18M9 18h12" /></svg></button>
-      <button data-cmd="align-justify" title="Justify — LaTeX default (Ctrl+Shift+J)"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 10h18M3 14h18M3 18h18" /></svg></button>
-      <span class="sep"></span>
-      <button data-cmd="bullet" title="Bullet list (- space)"><svg viewBox="0 0 24 24"><circle cx="4.5" cy="7" r="1.3" class="fill" /><circle cx="4.5" cy="12" r="1.3" class="fill" /><circle cx="4.5" cy="17" r="1.3" class="fill" /><path d="M9 7h12M9 12h12M9 17h12" /></svg></button>
-      <button data-cmd="ordered" title="Numbered list (1. space)"><svg viewBox="0 0 24 24"><path d="M9 7h12M9 12h12M9 17h12" /><text x="2" y="9" class="svg-text">1</text><text x="2" y="14" class="svg-text">2</text><text x="2" y="19" class="svg-text">3</text></svg></button>
-      <button data-cmd="quote" title="Quote (&gt; space)">❝</button>
-      <span class="sep"></span>
-      <button data-cmd="math-inline" class="math-btn" title="Inline math ($ or Ctrl+M)"><i>x</i><sup>2</sup></button>
-      <button data-cmd="math-display" class="math-btn" title="Display equation ($$ or Ctrl+Shift+M)">∑</button>
-      <button data-cmd="math-root" class="math-btn" title="Roots: square, cube and n-th root (in a formula: sqrt, cbrt, nroot, Ctrl+Alt+R)">&radic;</button>
-      <button data-cmd="image" title="Insert image (or drag &amp; drop / paste)"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" /><circle cx="9" cy="10" r="2" /><path d="M21 16l-5-5-9 9" /></svg></button>
-      <button data-cmd="table" title="Insert table"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" /><path d="M3 10h18M3 15h18M9 4v16M15 4v16" /></svg></button>
-      <button data-cmd="hr" title="Horizontal rule (---)">―</button>
-      <button data-cmd="pagebreak" title="New page (Ctrl+Enter)"><svg viewBox="0 0 24 24"><path d="M6 3v6h12V3M6 21v-6h12v6M3 12h3M9 12h2M13 12h2M18 12h3" /></svg></button>
-      <span class="table-tools" id="table-tools">
-        <span class="sep"></span>
+        </button>
+      </div>
+      <div class="tb-group" data-group="align" data-foldable>
+        <button data-cmd="align-left" title="Align left (Ctrl+Shift+L)"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 10h12M3 14h18M3 18h12" /></svg></button>
+        <button data-cmd="align-center" title="Center (Ctrl+Shift+C)"><svg viewBox="0 0 24 24"><path d="M3 6h18M6 10h12M3 14h18M6 18h12" /></svg></button>
+        <button data-cmd="align-right" title="Align right (Ctrl+Shift+R)"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 10h12M3 14h18M9 18h12" /></svg></button>
+        <button data-cmd="align-justify" title="Justify — LaTeX default (Ctrl+Shift+J)"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 10h18M3 14h18M3 18h18" /></svg></button>
+      </div>
+      <div class="tb-group" data-group="lists" data-foldable>
+        <button data-cmd="bullet" title="Bullet list (- space)"><svg viewBox="0 0 24 24"><circle cx="4.5" cy="7" r="1.3" class="fill" /><circle cx="4.5" cy="12" r="1.3" class="fill" /><circle cx="4.5" cy="17" r="1.3" class="fill" /><path d="M9 7h12M9 12h12M9 17h12" /></svg></button>
+        <button data-cmd="ordered" title="Numbered list (1. space)"><svg viewBox="0 0 24 24"><path d="M9 7h12M9 12h12M9 17h12" /><text x="2" y="9" class="svg-text">1</text><text x="2" y="14" class="svg-text">2</text><text x="2" y="19" class="svg-text">3</text></svg></button>
+        <button data-cmd="quote" title="Quote (&gt; space)">❝</button>
+      </div>
+      <div class="tb-group" data-group="math-struct"></div>
+      <div class="tb-group" data-group="math-ops"></div>
+      <div class="tb-group" data-group="math-symbols"></div>
+      <div class="tb-group" data-group="math-font"></div>
+      <div class="tb-group" data-group="math-num"></div>
+      <div class="tb-group" data-group="table">
         <button data-cmd="row-add" title="Add row below">+row</button>
         <button data-cmd="col-add" title="Add column right">+col</button>
         <button data-cmd="row-del" title="Delete row">−row</button>
         <button data-cmd="col-del" title="Delete column">−col</button>
         <button data-cmd="table-del" title="Delete table">✕tbl</button>
-      </span>
+        <!-- table style / whole-table size controls (setTableStyle, setTableSize) go here -->
+      </div>
+      <span class="tb-spacer"></span>
+      <div class="tb-group" data-group="insert">
+        <button data-cmd="fold-more" class="fold-more" title="More formatting">⋯</button>
+        <button data-cmd="math-inline" class="math-btn" title="Inline math ($ or Ctrl+M)"><i>x</i><sup>2</sup></button>
+        <button data-cmd="math-display" class="math-btn" title="Display equation ($$ or Ctrl+Shift+M)">∑</button>
+        <button data-cmd="image" class="ins-extra" title="Insert image (or drag &amp; drop / paste)"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" /><circle cx="9" cy="10" r="2" /><path d="M21 16l-5-5-9 9" /></svg></button>
+        <button data-cmd="table" class="ins-extra" title="Insert table"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" /><path d="M3 10h18M3 15h18M9 4v16M15 4v16" /></svg></button>
+        <button data-cmd="hr" class="ins-extra" title="Horizontal rule (---)">―</button>
+        <button data-cmd="pagebreak" class="ins-extra" title="New page (Ctrl+Enter)"><svg viewBox="0 0 24 24"><path d="M6 3v6h12V3M6 21v-6h12v6M3 12h3M9 12h2M13 12h2M18 12h3" /></svg></button>
+        <button data-cmd="insert-more" class="ins-more" title="Insert: image, table, rule, page break">＋ ▾</button>
+      </div>
     </nav>
 
     <aside class="drawer" id="drawer">
