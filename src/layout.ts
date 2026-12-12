@@ -89,6 +89,7 @@ function flush() {
     running = false
   }
   if (import.meta.env.DEV) ((window as unknown as { __layout: string[] }).__layout ??= []).push(`${Math.round(performance.now() - t0)} ${ran.join(' ')}`)
+  // what the pass resized is its own doing
   for (const el of sizes.keys()) sizes.set(el, sizeOf(el))
   showCaret()
 }
@@ -98,17 +99,37 @@ const sizeOf = (el: Element) => {
   return `${h.offsetWidth}x${h.offsetHeight}`
 }
 
-/** schedules a pass when `el` changes size, except when the change was made by a pass */
+/*
+ * Content that changes size on its own (a math field draws a new value, a picture loads, a font arrives)
+ * is laid out again at once, in the resize observer's callback: the browser delivers it after layout and
+ * before painting, and lays out again what the callback changes, so the frame painted has the new size
+ * and the lines and pages that go with it. (Scheduled for the next frame instead, one frame would show
+ * the grown formula with the old line breaks: the paragraph below jumps a line down and back.)
+ */
+const observed = new Map<Element, EditorView>()
+const contentRO = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((entries) => {
+  let view: EditorView | null = null
+  for (const e of entries) {
+    const el = e.target
+    if (!observed.has(el) || sizes.get(el) === sizeOf(el)) continue
+    sizes.set(el, sizeOf(el))
+    view = observed.get(el)!
+  }
+  if (!view || view.isDestroyed) return
+  theView = view
+  if (running) return
+  if (raf) cancelAnimationFrame(raf)
+  flush()
+})
+
+/** lays the document out again when `el` changes size, except when the change was made by a pass */
 export function observeSize(el: Element, view: EditorView): () => void {
   sizes.set(el, sizeOf(el))
-  const ro = new ResizeObserver(() => {
-    if (sizes.get(el) === sizeOf(el)) return
-    sizes.set(el, sizeOf(el))
-    scheduleLayout(view)
-  })
-  ro.observe(el)
+  observed.set(el, view)
+  contentRO?.observe(el)
   return () => {
-    ro.disconnect()
+    contentRO?.unobserve(el)
+    observed.delete(el)
     sizes.delete(el)
   }
 }

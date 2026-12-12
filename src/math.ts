@@ -11,7 +11,7 @@ MathfieldElement.soundsDirectory = null
 import { MATH_ALIASES, normalizeMath, ROOT_TEMPLATES } from './aliases'
 export { ROOT_TEMPLATES }
 import { MED_SKIP, THICK_SKIP, mathAtoms, lineSkip } from './texbreak'
-import { measure, requestScroll } from './layout'
+import { measure, requestScroll, observeSize } from './layout'
 
 const MACROS: Record<string, string> = Object.fromEntries(
   Object.entries(MATH_ALIASES).map(([k, v]) => [k, v]),
@@ -845,6 +845,8 @@ function makeMathView(display: boolean) {
       },
     }
     liveMath.add(live)
+    // a formula that draws a new size is set again before that frame is painted
+    const unobserve = observeSize(mf, editor.view)
     mf.addEventListener('focus', () => (lastPos = getPos() ?? lastPos))
 
     return {
@@ -898,6 +900,7 @@ function makeMathView(display: boolean) {
         return true
       },
       destroy() {
+        unobserve()
         liveMath.delete(live)
         if (mf.hasFocus()) {
           const v = mf.getValue()
