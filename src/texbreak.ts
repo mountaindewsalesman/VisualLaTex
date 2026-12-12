@@ -1408,6 +1408,15 @@ function compute(view: EditorView): { decos: Decoration[]; sig: string } {
         // pages.ts: a page that starts with the paragraph drops the glue (and puts the line at \topskip or its height)
         sig.push(`first${pos}`)
         decos.push(Decoration.node(pos, pos + node.nodeSize, { 'data-tex-first': `${Math.round(x * 1000) / 1000} ${Math.round(top * 1000) / 1000}` }))
+        // a run-in head (amsthm's "Theorem 1.") floats at the body's first line: it goes down with the line
+        const body = el.parentElement
+        if (body?.classList.contains('env-body') && !el.previousElementSibling) {
+          const head = body.previousElementSibling
+          if (head instanceof HTMLElement && head.classList.contains('env-head') && getComputedStyle(head).float !== 'none') {
+            const $p = view.state.doc.resolve(pos)
+            if ($p.depth > 0) styled($p.before(), $p.parent.nodeSize, `--tex-headtop:${Math.round(x * 1000) / 1000}px;--tex-headtop-p:${Math.round(top * 1000) / 1000}px`)
+          }
+        }
       }
     }
     if (after && !cell) styled(after.pos, after.size, `--tex-nexth:${Math.round(c.rel.first.h * 1000) / 1000}px`)

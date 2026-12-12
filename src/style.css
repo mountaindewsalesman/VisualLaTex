@@ -504,6 +504,10 @@ math-field::part(container) { min-height: 0; padding: 0; }
 .tex-lsk::before { content: ''; display: inline-block; }
 /* at the top of a page the interline glue is dropped: the line's baseline is \topskip below the top, or its height if more */
 #pages:not(.measuring) .pgap + .tex-lsk { padding-top: var(--tex-top, 0px) !important; }
+/* a floated run-in head goes down with its body's first line (texbreak.ts); at a page top, as the line does */
+.env-block > .env-head { margin-top: var(--tex-headtop, 0px); }
+.env-body { --tex-headtop: 0px; --tex-headtop-p: 0px; }
+#pages:not(.measuring) .env-block:has(> .env-body > p:first-child > .pgap:first-child + .tex-lsk) > .env-head { margin-top: var(--tex-headtop-p, 0px); }
 .ml-piece-in { display: inline-block; vertical-align: baseline; border: 0; padding: 0; background: transparent; color: inherit; font-size: 1em; outline: none; }
 .ml-piece-in::part(container) { min-height: 0; padding: 0; }
 .ml-piece-in::part(content) { padding: 0; }
