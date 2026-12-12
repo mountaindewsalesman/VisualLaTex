@@ -23,8 +23,9 @@ import { setEnvNamesFromPreamble } from './envs'
 import { SpellCheck, spellEnabled, setSpellEnabled, setDocumentDictionary } from './spell'
 import { codeEditor, languageFor, lowlight } from './highlight'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
-import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks, insertMathTemplate, ROOT_TEMPLATES } from './math'
+import { MathInline, MathDisplay, MathKeys, MathClipboard, setMathMacros, latexHooks } from './math'
 import { showMenu } from './menu'
+import { contextFor, applyContext, renderMathGroups, runMathTool } from './toolbar'
 import { TexBreak } from './texbreak'
 import { LayoutEngine, setScroller } from './layout'
 import { AuthorCol } from './front'
@@ -1102,7 +1103,18 @@ const commands: Record<string, () => void> = {
   quote: () => editor.chain().focus().toggleBlockquote().run(),
   'math-inline': () => editor.chain().focus().insertInlineMath().run(),
   'math-display': () => editor.chain().focus().insertDisplayMath().run(),
-  'math-root': () => showMenu($('[data-cmd="math-root"]'), ROOT_TEMPLATES.map((r) => ({ label: `${r.label}   ${r.hint}`, action: () => insertMathTemplate(editor, r.latex) }))),
+  'fold-more': () => {
+    const items: { label: string; action: () => void }[] = []
+    for (const g of $('#toolbar').querySelectorAll<HTMLElement>('[data-foldable]:not([hidden])'))
+      for (const b of g.querySelectorAll<HTMLElement>('button[data-cmd]')) items.push({ label: (b.title || b.dataset.cmd!).replace(/\s*\(.*$/, ''), action: () => commands[b.dataset.cmd!]?.() })
+    showMenu($('[data-cmd="fold-more"]'), items)
+  },
+  'insert-more': () => showMenu($('[data-cmd="insert-more"]'), [
+    { label: 'Image…', action: pickImage },
+    { label: 'Table', action: () => commands.table() },
+    { label: 'Horizontal rule', action: () => commands.hr() },
+    { label: 'New page', action: () => commands.pagebreak() },
+  ]),
   image: pickImage,
   table: () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
   hr: () => editor.chain().focus().setHorizontalRule().run(),
@@ -1135,8 +1147,41 @@ $('#toolbar').addEventListener('mousedown', (e) => {
 })
 $('#toolbar').addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest('button[data-cmd]') as HTMLElement | null
-  if (btn) commands[btn.dataset.cmd!]?.()
+  if (btn) return commands[btn.dataset.cmd!]?.()
+  const tool = (e.target as HTMLElement).closest('button[data-mtool]') as HTMLElement | null
+  if (tool && mathFocus?.isConnected) runMathTool(tool, mathFocus, toggleEquationNumber)
 })
+
+renderMathGroups($('#toolbar'))
+
+/** the display equation that holds the focused formula */
+function toggleEquationNumber() {
+  const dom = mathFocus?.closest('.math-display')
+  if (!dom) return
+  let hit = -1
+  editor.state.doc.descendants((n, pos) => {
+    if (hit < 0 && n.type.name === 'mathDisplay' && editor.view.nodeDOM(pos) === dom) hit = pos
+    return hit < 0
+  })
+  if (hit < 0) return
+  editor.view.dispatch(editor.state.tr.setNodeAttribute(hit, 'numbered', !editor.state.doc.nodeAt(hit)!.attrs.numbered))
+  updateToolbar()
+}
+
+/** The toolbar is one row of constant height. When a context's groups do not fit: first the spacing and the insert group tighten (compact), then link, alignment and lists fold into a ⋯ menu (tight). */
+let fitKey = ''
+function fitToolbar(force = false) {
+  const tb = $('#toolbar')
+  const key = `${tb.dataset.ctx}|${tb.clientWidth}`
+  if (!force && key === fitKey) return
+  fitKey = key
+  tb.classList.remove('compact', 'tight')
+  for (const level of ['compact', 'tight']) {
+    if (tb.scrollWidth <= tb.clientWidth) break
+    tb.classList.add(level)
+  }
+}
+window.addEventListener('resize', () => fitToolbar())
 
 function updateToolbar() {
   const set = (cmd: string, on: boolean) => document.querySelector(`[data-cmd="${cmd}"]`)?.classList.toggle('active', on)
@@ -1173,7 +1218,13 @@ function updateToolbar() {
   const ts = editor.getAttributes('textStyle')
   fontSel.value = sizeCmdFromCss(ts.fontSize) ?? 'normalsize'
   $('#color-swatch').style.background = (mathFocus?.isConnected && mathColor(mathFocus)) || ts.color || '#000'
-  $('#table-tools').classList.toggle('visible', editor.isActive('table'))
+  const mf = mathFocus?.isConnected ? mathFocus : null
+  applyContext($('#toolbar'), contextFor({ mathField: !!mf, display: !!mf?.closest('.math-display'), table: editor.isActive('table') }))
+  if (mf) {
+    const dom = mf.closest('.math-display')
+    $('.mtool-numbered')?.classList.toggle('active', !!dom?.classList.contains('numbered'))
+  }
+  fitToolbar()
   ;($('[data-cmd="undo"]') as HTMLButtonElement).disabled = collab.active ? !collab.canUndo() : !editor.can().undo()
   ;($('[data-cmd="redo"]') as HTMLButtonElement).disabled = collab.active ? !collab.canRedo() : !editor.can().redo()
 }
